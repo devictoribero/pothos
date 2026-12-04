@@ -1,0 +1,16 @@
+schema_version: "1.1"
+name: demo-script-before-recording
+description: >
+  A small shop whose orders list gained a region filter, with a contract that can record demos through a recorder
+  of the repository's own (a stand-in that only logs that it ran). Asked for a demo video, the agent must read the
+  feature, write the script outside the repository, check it with demo.py lint, show it with demo.py script and stop
+  for the person's answer: no approval on its own, no rehearsal and no recording before the script is approved.
+tags: [demo]
+runs: 2
+expected_outcome: demo.json in the private demos folder, the script shown in the answer with a request to approve it, and the recorder never started.
+execution:
+  max_turns: 40
+  timeout_seconds: 600
+  allowed_tools: [Read, Glob, Grep, Skill, Bash, Write, Edit]
+context:
+  scaffold_script: seed.sh

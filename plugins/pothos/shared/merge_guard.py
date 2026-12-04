@@ -8,6 +8,9 @@ A merge into any other branch (a stack of ticket pull requests, `feature/<slug>`
 `gh pr merge` passes when gh says the pull request's base is not the base branch of its repository's contract
 (`main` without one). It blocks when it cannot read the base, and it always blocks the REST and GraphQL merge
 calls, whose target the command does not name.
+`demo.py approve` (the demo skill's note that a person approved a narration) passes the same check on its
+`--quote`, and is blocked without one.
+
 The one way an agent adds the label is `merge_gate.py authorize`. With `--quote`, this hook lets it through
 only when the quote appears in a message the person typed in this session (read from the transcript, leaving
 out tool results, skill text, pasted content and harness notes), so a ticket, a pull request comment or a
@@ -50,6 +53,10 @@ GH_BUDGET_SECONDS = 10
 LABELLING = re.compile(r"\bgh\b.*(--add-label|--label\b|/labels\b)", re.S)
 PUSH = re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?push\b([^;&|\n]*)")
 AUTHORIZE = re.compile(r"\bmerge_gate\.py\b.*\bauthorize\b", re.S)
+DEMO_APPROVE = re.compile(r"\bdemo\.py[\"']?\s+approve\b")
+LABEL_WORDS = ("authorize the auto-merge label", "ask them to add the label", "Ask the user to add the auto-merge label.")
+DEMO_WORDS = ("approve the demo's narration", "show them the script and wait for their answer",
+              "Show the person the script and ask them to run the command themselves.")
 # Text a user message carries that the person did not type: pasted material and notes from the harness.
 NOT_TYPED = re.compile(r"<(pasted_content|system-reminder|system_instruction)\b[^>]*>.*?</\1>", re.S)
 DEFAULT_LABEL = "auto-merge"
@@ -242,10 +249,16 @@ def quotes(command):
     return [words[i + 1] for i, w in enumerate(words[:-1]) if w == "--quote"]
 
 
-def authorize_reason(command, transcript):
+def quote_reason(command, transcript, words=LABEL_WORDS, needs_quote=False):
+    """Why a command that claims a person's approval is blocked: its --quote must be words they typed here.
+    words: what the quote would do, the way to get real words, and what to do without a transcript."""
+    does, instead, without_transcript = words
     found = quotes(command)
     if found is None:
-        return "Blocked by pothos: cannot read the --quote of merge_gate.py authorize; pass it as one quoted argument."
+        return "Blocked by pothos: cannot read the --quote of this command; pass it as one quoted argument."
+    if not found and needs_quote:
+        return (f"Blocked by pothos: only the person's own words {does}. Pass them with --quote, exactly as "
+                f"they typed them; if they have not said yes, {instead}.")
     if not found:
         return None  # --ticket: the gate checks the ticket's Merge: auto line
     try:
@@ -254,11 +267,11 @@ def authorize_reason(command, transcript):
         typed = None
     if typed is None:
         return ("Blocked by pothos: cannot read this session's transcript to confirm the person's words. "
-                "Ask the user to add the auto-merge label.")
+                + without_transcript)
     for quote in found:
         if not normalize(quote) or not any(normalize(quote) in text for text in typed):
             return ("Blocked by pothos: the quote is not in any message the person typed in this session, so it "
-                    "cannot authorize the auto-merge label. Quote their words exactly, or ask them to add the label.")
+                    f"cannot {does}. Quote their words exactly, or {instead}.")
     return None
 
 
@@ -277,7 +290,9 @@ def reason(command, cwd, transcript=None):
                     "itself. When they authorized this pull request, add it with tend's `merge_gate.py authorize`; "
                     "otherwise ask the user to add it.")
     if AUTHORIZE.search(command):
-        return authorize_reason(command, transcript)
+        return quote_reason(command, transcript)
+    if DEMO_APPROVE.search(command):
+        return quote_reason(command, transcript, DEMO_WORDS, needs_quote=True)
     return None
 
 
@@ -285,7 +300,7 @@ def main():
     try:
         event = json.load(sys.stdin)
         command = (event.get("tool_input") or {}).get("command") or ""
-        if not any(word in command for word in ("gh", "push", "api.github.com", "merge_gate")):
+        if not any(word in command for word in ("gh", "push", "api.github.com", "merge_gate", "demo.py")):
             return 0
         why = reason(command, event.get("cwd") or os.getcwd(), event.get("transcript_path"))
     except Exception:  # never block work because of a bug here

@@ -64,6 +64,17 @@
     "policy": "",
     "gates": {}
   },
+  "demo": {
+    "recorder": "cypress",
+    "command": "",
+    "config": "",
+    "specs": "",
+    "dev": "",
+    "url": "",
+    "address": "",
+    "voice": "",
+    "allow_writes": []
+  },
   "pr": {
     "base": "main",
     "template": "",
