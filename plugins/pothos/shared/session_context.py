@@ -411,7 +411,7 @@ def contract_section(start):
                 "Do not use the pothos skills that would compete with it (" + COMPETING_SKILLS + ") unless the user names one "
                 "explicitly; use the repository's own skills for tickets, implementation, verification, review and pull requests. "
                 "Skills that do not own a step of the workflow are fine: grilling, diagnosing-bugs, prototype, tdd, codebase-design, "
-                "domain-modeling, component-design, retro, explain and archify.\n\n"
+                "domain-modeling, component-design, retro, explain, archify and demo.\n\n"
                 + repo_mutation_line(data) + standards_section(data, repo_workflow=True))
     errors = contract.check(data, start, strict=False)
     sections = [
