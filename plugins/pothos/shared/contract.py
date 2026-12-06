@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
 """Locate, read, write and validate a pothos agent contract.
 
-Contracts are private: they live outside the repository, under
+Contracts are private by default: they live outside the repository, under
 $POTHOS_HOME (default $XDG_CONFIG_HOME/pothos, usually ~/.config/pothos)/contracts/, one file per repository,
 keyed by the origin remote (host/owner/repo.json). Every worktree and clone of
 the same repository shares one contract, and the repository itself is never
 touched. A repository without a remote is keyed by the path of its main worktree.
 
+A repository may commit its contract at .pothos/contract.json instead. A checkout with no
+private contract reads that file; the private contract wins when both exist.
+
 Usage:
-  contract.py path   [--repo DIR]           print where the contract for this repo lives
-  contract.py locate [--repo DIR]           print the path only if the contract exists
+  contract.py path   [--in-repo] [--repo DIR]
+                                            print where the private contract for this repo lives;
+                                            --in-repo prints where the repository commits one
+  contract.py locate [--repo DIR]           print the path of the contract in use, only if one exists
   contract.py get KEY [--repo DIR]          print one value, KEY is dotted (verify.fast)
   contract.py show   [--repo DIR]           print the whole contract
-  contract.py write  [--repo DIR]           read a contract as JSON on stdin, validate it
-                                            with --strict, and save it (nothing saved if invalid)
+  contract.py write  [--in-repo] [--repo DIR]
+                                            read a contract as JSON on stdin, validate it
+                                            with --strict, and save it (nothing saved if invalid);
+                                            --in-repo saves it inside the repository
   contract.py validate [FILE] [--strict] [--repo DIR]
                                             check against the schema; --strict also checks
                                             that referenced paths exist in the repository
@@ -34,6 +41,8 @@ PATH_FIELDS = ("docs.glossary", "docs.decisions", "docs.specs", "run.login", "pr
 # Folders a skill creates on first use: they must be relative and inside the repo, but may not exist yet.
 CREATED_LATER_FIELDS = ("tracker.path", "docs.prd", "deps.policy")
 CASE_INSENSITIVE_HOSTS = ("github.com", "gitlab.com", "bitbucket.org")
+# Where a repository commits its contract, relative to its root.
+REPO_CONTRACT = os.path.join(".pothos", "contract.json")
 
 EXIT_OK, EXIT_INVALID, EXIT_MISSING, EXIT_UNSET, EXIT_USAGE = 0, 1, 2, 3, 64
 
@@ -138,9 +147,22 @@ def contract_path(start):
     return os.path.join(pothos_home(), "contracts", key_for(start, "contracts") + ".json")
 
 
+def repo_contract_path(start):
+    return os.path.join(repo_root(start), REPO_CONTRACT)
+
+
 def locate(start):
-    path = contract_path(start)
-    return path if os.path.isfile(path) else None
+    """The contract in use: the private one, else the one the repository commits, else None."""
+    for path in (contract_path(start), repo_contract_path(start)):
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def hidden_repo_contract(start):
+    """The contract the repository commits when a private one replaces it here, else None."""
+    path = repo_contract_path(start)
+    return path if os.path.isfile(path) and os.path.isfile(contract_path(start)) else None
 
 
 def load(path):
@@ -249,7 +271,8 @@ def parse_flag(args, name):
 
 
 def missing(repo):
-    print(f"no contract for this repository; expected at {contract_path(repo)}", file=sys.stderr)
+    print(f"no contract for this repository; expected at {contract_path(repo)} or, committed, at "
+          f"{repo_contract_path(repo)}", file=sys.stderr)
     return EXIT_MISSING
 
 
@@ -262,12 +285,14 @@ def main(argv):
     try:
         repo = os.path.abspath(parse_flag(args, "--repo") or os.getcwd())
         contract_path(repo)
+        in_repo = "--in-repo" in args
+        args = [a for a in args if a != "--in-repo"]
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return EXIT_USAGE
 
     if command == "path":
-        print(contract_path(repo))
+        print(repo_contract_path(repo) if in_repo else contract_path(repo))
         return EXIT_OK
 
     if command == "locate":
@@ -306,7 +331,7 @@ def main(argv):
         if errors:
             print("nothing saved")
             return EXIT_INVALID
-        path = contract_path(repo)
+        path = repo_contract_path(repo) if in_repo else contract_path(repo)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:

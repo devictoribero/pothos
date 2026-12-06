@@ -8,7 +8,7 @@ The rules for the code agents produce live in `plugins/pothos/standards/`, becau
 
 No skill names a project, a company, a person, a tracker key or a path on someone's machine. Everything project-specific reaches a skill through the repository's contract or through a skill that lives in that repository.
 
-Contracts are private. They live in `~/.config/pothos/contracts/`, keyed by the repository's remote, never inside the repository, so using Pothos changes nothing a teammate can see. `scripts/lint_skills.py` fails the build on known project terms.
+Contracts are private by default. They live in `~/.config/pothos/contracts/`, keyed by the repository's remote, outside the repository, so using Pothos changes nothing a teammate can see. A repository whose owner wants agents to work where that folder does not exist, such as a cloud session, commits its contract at `.pothos/contract.json`; a private contract wins over a committed one. `scripts/lint_skills.py` fails the build on known project terms.
 
 When a plugin default and a repository convention disagree, the repository wins.
 

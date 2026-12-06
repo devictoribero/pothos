@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/devictoribero/pothos/main/plugins/pothos/shared/contract.schema.json",
   "title": "pothos agent contract",
-  "description": "Tells the pothos skills how this repository is verified, run and documented. Private to each developer: stored under ~/.config/pothos/contracts/<host>/<owner>/<repo>.json, never inside the repository.",
+  "description": "Tells the pothos skills how this repository is verified, run and documented. Private to each developer by default: stored under ~/.config/pothos/contracts/<host>/<owner>/<repo>.json, outside the repository. A repository may commit it at .pothos/contract.json instead.",
   "type": "object",
   "required": [
     "version"

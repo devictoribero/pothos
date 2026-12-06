@@ -144,6 +144,15 @@ class DetectTest(unittest.TestCase):
         self.assertEqual(detect(self.repo)["ui"], {"component_folders": [], "token_files": [], "icon_packages": [],
                                                    "storybook_config": [], "preview_scripts": []})
 
+    def test_a_committed_contract_counts_as_existing(self):
+        os.environ["POTHOS_HOME"] = os.path.join(self.tmp.name, "pothos-home")
+        self.addCleanup(os.environ.pop, "POTHOS_HOME", None)
+        committed = os.path.join(self.repo, ".pothos", "contract.json")
+        os.makedirs(os.path.dirname(committed))
+        with open(committed, "w") as fh:
+            fh.write('{"version": 1, "verify": {"full": "npm test"}}')
+        self.assertEqual(os.path.realpath(detect(self.repo)["existing_contract"]), os.path.realpath(committed))
+
     def test_docs_agent_files_and_existing_contract(self):
         self.write("CONTEXT.md", "# Terms")
         self.write("docs/decisions/0001.md", "x")

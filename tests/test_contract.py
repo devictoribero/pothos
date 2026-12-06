@@ -229,6 +229,46 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(result.returncode, 1, bad)
             self.assertIn("inside the repository", result.stdout)
 
+    def commit_contract(self, data):
+        path = os.path.join(self.repo, ".pothos", "contract.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            json.dump(data, fh)
+        return os.path.realpath(path)
+
+    def test_a_committed_contract_is_read_when_there_is_no_private_one(self):
+        committed = self.commit_contract({"version": 1, "verify": {"full": "npm run gate"}})
+        sub = os.path.join(self.repo, "src", "deep")
+        os.makedirs(sub)
+        self.assertEqual(os.path.realpath(run(["locate"], sub).stdout.strip()), committed)
+        self.assertEqual(run(["get", "verify.full"], sub).stdout.strip(), "npm run gate")
+        self.assertEqual(run(["validate", "--strict"], self.repo).returncode, 0)
+
+    def test_the_private_contract_wins_over_a_committed_one(self):
+        self.commit_contract({"version": 1, "verify": {"full": "npm run gate"}})
+        self.write({"version": 1, "verify": {"full": "npm test"}})
+        self.assertEqual(run(["locate"], self.repo).stdout.strip(), self.expected)
+        self.assertEqual(run(["get", "verify.full"], self.repo).stdout.strip(), "npm test")
+
+    def test_a_missing_contract_names_both_places(self):
+        result = run(["locate"], self.repo)
+        self.assertIn(self.expected, result.stderr)
+        self.assertIn(os.path.join(".pothos", "contract.json"), result.stderr)
+
+    def test_write_in_repo_saves_inside_the_repository_only(self):
+        committed = os.path.realpath(os.path.join(self.repo, ".pothos", "contract.json"))
+        result = run(["write", "--in-repo"], self.repo, stdin=json.dumps({"version": 1, "verify": {"full": "npm test"}}))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(os.path.isfile(committed))
+        self.assertFalse(os.path.exists(self.expected))
+        self.assertEqual(os.path.realpath(run(["path", "--in-repo"], self.repo).stdout.strip()), committed)
+        self.assertEqual(run(["path"], self.repo).stdout.strip(), self.expected)
+
+    def test_write_in_repo_saves_nothing_when_the_contract_is_invalid(self):
+        result = run(["write", "--in-repo"], self.repo, stdin=json.dumps({"version": 1}))
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, ".pothos")))
+
     def test_template_has_every_schema_field(self):
         with open(TEMPLATE) as fh:
             template = json.load(fh)

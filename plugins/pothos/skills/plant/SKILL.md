@@ -8,13 +8,13 @@ argument-hint: "[audit]"
 
 Plant Pothos in a repository: write or audit the repository's agent contract, the only place where Pothos learns project specifics. Every other skill reads the contract; none of them hardcode a command, path or tracker.
 
-The contract is private. It lives under `~/.config/pothos/contracts/`, keyed by the repository's origin remote, so every clone and worktree of the repo shares it. `shared/contract.py` decides the location; never write the file yourself.
+The contract is private by default. It lives under `~/.config/pothos/contracts/`, keyed by the repository's origin remote, so every clone and worktree of the repo shares it. `shared/contract.py` decides the location; never write the file yourself.
 
-**Output:** a saved contract that passes strict validation, and a readiness report listing what still blocks autonomous work. The repository is left exactly as it was.
+**Output:** a saved contract that passes strict validation, and a readiness report listing what still blocks autonomous work. The repository is left exactly as it was, unless the user asked for a committed contract.
 
 ## Rules
 
-- Never create, edit or delete a file inside the repository. Not AGENTS.md, not CLAUDE.md, not `.agents/`. `git status` must be unchanged when you finish.
+- Never create, edit or delete a file inside the repository. Not AGENTS.md, not CLAUDE.md, not `.agents/`. `git status` must be unchanged when you finish. The one exception is `.pothos/contract.json`, and only under **A committed contract**.
 - Never invent a command. Every command in the contract must come from the detection report: a declared script, or scripts chained with `&&`. If a role has no candidate, leave the field out and report it as a gap.
 - Ask only when the detection report leaves a real choice, such as two dev scripts or no obvious verify command. When nobody can answer, apply the rules in `references/mapping.md`, and list each assumption in the report.
 
@@ -39,6 +39,14 @@ If the user says the repository follows its own workflow, skip the steps: save `
    Fix and re-run until it prints `ok: saved`.
 6. **Smoke-run.** Run `verify.fast`, or `verify.full` when there is no fast command, once. Record whether it passed, failed on code, or could not start because of the environment, such as a missing tool or credentials. Do not try to fix a failure.
 7. **Report.** Print the readiness report from `references/report.md`.
+
+## A committed contract
+
+Only when the user asks for the contract to live in the repository, so that a checkout without the private file reads it (a cloud session, another person's clone):
+
+- Save with `contract.py write --in-repo`, which writes `.pothos/contract.json`. Committing it is the user's step.
+- Every command in it must run on any machine: no absolute path, and no port, database or credential that exists only on this one. Read a value that differs per machine from the environment.
+- A private contract wins over a committed one. When both exist, say so and ask which to keep; `git rm` or deleting the private file is the user's step.
 
 ## Audit mode
 
