@@ -1,6 +1,6 @@
 ---
 name: plant
-description: Connect a repository to Pothos by writing its private agent contract, which tells the other skills how the repo is verified, run, documented and shipped. The contract lives outside the repository, so the repo and its team see no change. Use it the first time Pothos works in a repo, when the session context says the repository has no contract and the task needs one, when asked to onboard, connect or set up a repository for Pothos, or with "audit" to check an existing contract for drift.
+description: Connect a repository to Pothos by writing its agent contract, which tells the other skills how the repo is verified, run, documented and shipped. The contract is private by default, outside the repository, so the repo and its team see no change; it goes into the repository only when asked. Use it the first time Pothos works in a repo, when the session context says the repository has no contract and the task needs one, when asked to onboard, connect or set up a repository for Pothos, or with "audit" to check an existing contract for drift.
 argument-hint: "[audit]"
 ---
 
@@ -47,12 +47,13 @@ Only when the user asks for the contract to live in the repository, so that a ch
 - Save with `contract.py write --in-repo`, which writes `.pothos/contract.json`. Committing it is the user's step.
 - Every command in it must run on any machine: no absolute path, and no port, database or credential that exists only on this one. Read a value that differs per machine from the environment.
 - A private contract wins over a committed one. When both exist, say so and ask which to keep; `git rm` or deleting the private file is the user's step.
+- Its `pr` section decides merges only as the remote's default branch has it. Until the file lands there, and on a branch that changes that section, `tend`'s merge gate leaves the merge to a person.
 
 ## Audit mode
 
-1. Run `python3 "${CLAUDE_PLUGIN_ROOT}/shared/contract.py" validate --strict` and the detection script.
+1. Run `python3 "${CLAUDE_PLUGIN_ROOT}/shared/contract.py" validate --strict` and the detection script. The contract in use is the detection report's `existing_contract`: the committed one when it ends in `.pothos/contract.json`. To audit a committed contract that a private one replaces here, add `--in-repo`.
 2. Compare them. Drift means a command that names a script that no longer exists, a path that no longer exists (including `ui` folders and token files), a UI the contract has no `ui` section for, CI that now runs scripts `verify.full` does not, or a new e2e tool, mutation tool or docs folder the contract ignores.
-3. Report each drift with a proposed fix. Apply the fixes with `contract.py write` only after the user confirms. Without a user, change nothing and report.
+3. Report each drift with a proposed fix. Apply the fixes with `contract.py write` only after the user confirms, adding `--in-repo` when the contract you audited is the committed one: without it the fix lands in a new private file that replaces the committed one on this machine only. Without a user, change nothing and report.
 4. End with the readiness report.
 
 ## Next step

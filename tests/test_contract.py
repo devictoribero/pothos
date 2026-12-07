@@ -8,6 +8,8 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "plugins", "pothos", "shared", "contract.py")
 TEMPLATE = os.path.join(ROOT, "plugins", "pothos", "templates", "contract.json")
+sys.path.insert(0, os.path.dirname(SCRIPT))
+import contract  # noqa: E402
 
 
 def run(args, cwd, stdin=None):
@@ -268,6 +270,90 @@ class ContractTest(unittest.TestCase):
         result = run(["write", "--in-repo"], self.repo, stdin=json.dumps({"version": 1}))
         self.assertEqual(result.returncode, 1)
         self.assertFalse(os.path.exists(os.path.join(self.repo, ".pothos")))
+
+    def test_in_repo_reads_the_committed_contract_when_a_private_one_exists(self):
+        self.write({"version": 1, "verify": {"full": "npm test"}})
+        committed = self.commit_contract({"version": 1, "verify": {"fast": "npm run lint"}})
+        self.assertEqual(run(["validate"], self.repo).returncode, 0)
+        result = run(["validate", "--in-repo"], self.repo)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("missing required field 'full'", result.stdout)
+        self.assertEqual(os.path.realpath(run(["locate", "--in-repo"], self.repo).stdout.strip()), committed)
+        self.assertEqual(run(["get", "verify.fast", "--in-repo"], self.repo).stdout.strip(), "npm run lint")
+        self.assertEqual(run(["get", "verify.fast"], self.repo).returncode, 3)
+        self.assertEqual(json.loads(run(["show", "--in-repo"], self.repo).stdout)["verify"], {"fast": "npm run lint"})
+
+    def test_in_repo_without_a_committed_contract_says_so(self):
+        self.write({"version": 1, "verify": {"full": "npm test"}})
+        for args in (["validate", "--in-repo"], ["get", "verify.full", "--in-repo"], ["show", "--in-repo"]):
+            result = run(args, self.repo)
+            self.assertEqual(result.returncode, 2, args)
+            self.assertIn("no committed contract", result.stderr)
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com",
+                        "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+    def push_default_branch(self, contract_text=None, origin_head=True):
+        """Commit .pothos/contract.json with contract_text (no file when None) and make that commit the tip of
+        origin/main, the remote's default branch when origin_head."""
+        if contract_text is not None:
+            os.makedirs(os.path.join(self.repo, ".pothos"), exist_ok=True)
+            with open(os.path.join(self.repo, ".pothos", "contract.json"), "w") as fh:
+                fh.write(contract_text)
+            self.git("add", ".pothos/contract.json")
+        self.git("commit", "-q", "--allow-empty", "-m", "default branch")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        if origin_head:
+            self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
+    def test_the_merge_policy_of_a_committed_contract_is_the_default_branchs(self):
+        pr = {"base": "develop", "auto_merge": {"label": "ship-it"}}
+        self.push_default_branch(json.dumps({"version": 1, "verify": {"full": "true"}, "pr": pr}))
+        self.assertEqual(contract.merge_policy(self.repo), (pr, pr, None))
+        self.commit_contract({"version": 1, "verify": {"full": "true"},
+                              "pr": {"base": "develop", "auto_merge": {"label": "bug"}}})
+        trusted, working, problem = contract.merge_policy(self.repo)
+        self.assertEqual(trusted, pr)
+        self.assertEqual(working["auto_merge"]["label"], "bug")
+        self.assertIn("differs from the trusted one", problem)
+        self.assertIn("origin/main", problem)
+
+    def test_the_default_branch_falls_back_to_origin_main_without_origin_head(self):
+        self.push_default_branch(json.dumps({"version": 1, "pr": {"base": "main"}}), origin_head=False)
+        self.assertEqual(contract.merge_policy(self.repo), ({"base": "main"}, {"base": "main"}, None))
+
+    def test_no_merge_policy_is_trusted_without_the_file_on_the_default_branch(self):
+        working_contract = {"version": 1, "verify": {"full": "true"}, "pr": {"auto_merge": {"label": "ship-it"}}}
+        self.commit_contract(working_contract)
+        trusted, working, problem = contract.merge_policy(self.repo)
+        self.assertIsNone(trusted)
+        self.assertEqual(working, {"auto_merge": {"label": "ship-it"}})
+        self.assertIn("no trusted merge policy", problem)
+        self.assertIn("refs/remotes/origin/HEAD is unset", problem)
+        os.remove(os.path.join(self.repo, ".pothos", "contract.json"))
+        self.push_default_branch()
+        self.commit_contract(working_contract)
+        trusted, _, problem = contract.merge_policy(self.repo)
+        self.assertIsNone(trusted)
+        self.assertIn(f"{os.path.join('.pothos', 'contract.json')} does not exist on origin/main", problem)
+
+    def test_an_invalid_committed_contract_is_never_trusted(self):
+        self.push_default_branch("{not json")
+        trusted, working, problem = contract.merge_policy(self.repo)
+        self.assertEqual((trusted, working), (None, None))
+        self.assertIn("is not valid JSON", problem)
+        self.push_default_branch(json.dumps({"version": 1, "pr": {"base": "main"}}))
+        with open(os.path.join(self.repo, ".pothos", "contract.json"), "w") as fh:
+            fh.write("{not json")
+        trusted, working, problem = contract.merge_policy(self.repo)
+        self.assertEqual((trusted, working), ({"base": "main"}, None))
+        self.assertIn("differs from the trusted one", problem)
+
+    def test_the_private_contract_is_trusted_as_it_is(self):
+        self.push_default_branch(json.dumps({"version": 1, "pr": {"base": "main", "auto_merge": {"label": "ship-it"}}}))
+        self.write({"version": 1, "verify": {"full": "true"}, "pr": {"base": "develop"}})
+        self.assertEqual(contract.merge_policy(self.repo), ({"base": "develop"}, {"base": "develop"}, None))
 
     def test_template_has_every_schema_field(self):
         with open(TEMPLATE) as fh:

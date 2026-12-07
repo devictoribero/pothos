@@ -171,6 +171,56 @@ class MergeGuardTest(unittest.TestCase):
         self.assertEqual(self.guard("gh pr edit 7 --add-label ship-it").returncode, 2)
         self.assertEqual(self.guard("gh pr edit 7 --add-label SHIP-IT").returncode, 2)
 
+    def committed(self, text):
+        """Write .pothos/contract.json in the working tree, without committing it."""
+        os.makedirs(os.path.join(self.repo, ".pothos"), exist_ok=True)
+        with open(os.path.join(self.repo, ".pothos", "contract.json"), "w") as fh:
+            fh.write(text if isinstance(text, str) else json.dumps({"version": 1, "verify": {"full": "true"}, **text}))
+
+    def push_default_branch(self, data=None):
+        """Commit the working tree's .pothos/contract.json (written from data unless None) as the tip of origin/main,
+        the remote's default branch."""
+        if data is not None:
+            self.committed(data)
+        git = ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "default branch"], check=True)
+        subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+        subprocess.run([*git, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], check=True)
+
+    def test_a_committed_contract_sets_the_base_the_way_a_private_one_does(self):
+        self.push_default_branch({"pr": {"base": "develop"}})
+        self.pull_request(8, "main")
+        self.pull_request(9, "develop")
+        self.assertEqual(self.guard("gh pr merge 8").returncode, 0)
+        self.assertEqual(self.guard("gh pr merge 9").returncode, 2)
+        self.assertEqual(self.guard("git push origin HEAD:develop").returncode, 2)
+        self.assertEqual(self.guard("git push origin HEAD:main").returncode, 0)
+
+    def test_a_branch_cannot_lift_a_protection_by_editing_the_committed_contract(self):
+        self.push_default_branch({"pr": {"base": "main", "auto_merge": {"label": "ship-it"}}})
+        self.committed({"pr": {"base": "release", "auto_merge": {"label": "bug"}}})
+        self.pull_request(8, "main")
+        self.pull_request(9, "release")
+        for command in ("git push origin HEAD:main", "git push origin HEAD:release", "gh pr merge 8", "gh pr merge 9",
+                        "gh pr edit 7 --add-label ship-it", "gh pr edit 7 --add-label bug",
+                        "gh pr edit 7 --add-label auto-merge"):
+            self.assertEqual(self.guard(command).returncode, 2, command)
+
+    def test_an_invalid_committed_contract_keeps_the_trusted_and_default_protections(self):
+        self.push_default_branch({"pr": {"base": "develop", "auto_merge": {"label": "ship-it"}}})
+        self.committed("{not json")
+        for command in ("git push origin HEAD:develop", "git push origin HEAD:main",
+                        "gh pr edit 7 --add-label ship-it", "gh pr edit 7 --add-label auto-merge"):
+            self.assertEqual(self.guard(command).returncode, 2, command)
+        self.assertEqual(self.guard("git push origin HEAD:fix-total").returncode, 0)
+
+    def test_a_committed_contract_the_default_branch_lacks_keeps_the_defaults(self):
+        self.committed({"pr": {"base": "develop", "auto_merge": {"label": "ship-it"}}})
+        for command in ("git push origin HEAD:main", "git push origin HEAD:develop",
+                        "gh pr edit 7 --add-label ship-it", "gh pr edit 7 --add-label auto-merge"):
+            self.assertEqual(self.guard(command).returncode, 2, command)
+
     def test_everything_else_passes(self):
         for command in ("ls", "gh pr view 7", "gh pr edit 7 --add-label bug", "gh pr edit 7 --add-label auto-merge-later",
                         "git merge main", "python3 merge_gate.py merge 7", "gh label create auto-merge",

@@ -5,9 +5,12 @@ Merging into the base branch is a person's decision (PRINCIPLES.md). An agent ca
 tend's merge gate, for a pull request a person authorized. The agent runs gh as its owner, so GitHub cannot
 tell who added the label: this hook blocks the Bash commands that would let an agent decide for itself.
 A merge into any other branch (a stack of ticket pull requests, `feature/<slug>`) is not that decision, so
-`gh pr merge` passes when gh says the pull request's base is not the base branch of its repository's contract
+`gh pr merge` passes when gh says the pull request's base is not a base branch of its repository's contract
 (`main` without one). It blocks when it cannot read the base, and it always blocks the REST and GraphQL merge
 calls, whose target the command does not name.
+A committed contract is a file a branch can edit, so for the folder's repository the guard protects the bases and
+labels of both the trusted merge policy (contract.merge_policy) and the working tree's contract, with the defaults
+standing in for any it cannot read: an edit can add a protection, never remove one.
 The one way an agent adds the label is `merge_gate.py authorize`. With `--quote`, this hook lets it through
 only when the quote appears in a message the person typed in this session (read from the transcript, leaving
 out tool results, skill text, pasted content and harness notes), so a ticket, a pull request comment or a
@@ -56,9 +59,33 @@ DEFAULT_LABEL = "auto-merge"
 DEFAULT_BASE = "main"
 
 
-def contract_data(cwd):
-    path = contract.locate(contract.repo_root(cwd))
-    return contract.load(path) if path else {}
+def protected(cwd):
+    """The base branches and auto-merge labels of the folder's repository that no command may touch, as two sets:
+    those of the trusted merge policy and of the working tree's contract, each with the defaults standing in for
+    a value it lacks or cannot be read for, and the default label always. A branch can add a protection but never
+    remove one, and an unreadable contract leaves the defaults and the trusted values in force."""
+    trusted, working, _ = contract.merge_policy(cwd)
+    sections = [section if isinstance(section, dict) else {} for section in (trusted, working)]
+    bases = {name_or_none(contract.lookup(s, "base")) or DEFAULT_BASE for s in sections}
+    labels = {DEFAULT_LABEL} | {name_or_none(contract.lookup(s, "auto_merge.label")) for s in sections} - {None}
+    return bases, labels
+
+
+def name_or_none(value):
+    return value if isinstance(value, str) and value else None
+
+
+def merge_bases(folder, repo, key):
+    """The bases a merge of the pull request `key` must not target. Without --repo, gh merges a pull request of the
+    folder's repository, so the folder's protections apply; one named with --repo reads the private contract kept
+    for that repository, plus the folder's protections when the folder's origin names the same repository."""
+    if repo is None:
+        return protected(folder)[0]
+    try:
+        same = contract.key_for(folder, "contracts") == key
+    except ValueError:
+        same = False
+    return {contract_base(key)} | (protected(folder)[0] if same else set())
 
 
 def contract_base(key):
@@ -66,7 +93,8 @@ def contract_base(key):
     folder = os.path.realpath(os.path.join(contract.pothos_home(), "contracts"))
     path = os.path.realpath(os.path.join(folder, key + ".json"))
     if path.startswith(folder + os.sep) and os.path.isfile(path):
-        return (contract.load(path).get("pr") or {}).get("base") or DEFAULT_BASE
+        section, _ = contract.file_pr_section(path)
+        return name_or_none(contract.lookup(section or {}, "base")) or DEFAULT_BASE
     return DEFAULT_BASE
 
 
@@ -172,7 +200,7 @@ def merge_reason(command, cwd):
                     + (f"{number} " if number else "of the current branch ")
                     + "with `gh pr view`, so it may be the base branch. Check that gh can see it, or ask the user.")
         base, key = target
-        if base == contract_base(key):
+        if base in merge_bases(folder, repo, key):
             return (f"Blocked by pothos: agents never merge a pull request into the base branch ({base}). A person "
                     "merges, or /pothos:tend's merge gate merges a pull request a person gave the auto-merge label. "
                     "The user can run it with `! gh pr merge <n>`.")
@@ -187,16 +215,16 @@ def current_branch(cwd):
     return out.stdout.strip() if out.returncode == 0 else None
 
 
-def pushes_base(command, cwd, base):
-    """True when a `git push` in the command lands on the base branch: by refspec, or a bare push from it."""
+def pushes_base(command, cwd, bases):
+    """True when a `git push` in the command lands on one of the base branches: by refspec, or a bare push from it."""
     for match in PUSH.finditer(command):
         words = [w for w in match.group(1).split() if not w.startswith("-")]
         refspecs = words[1:]  # the first word names the remote
         for spec in refspecs:
             target = spec.split(":", 1)[1] if ":" in spec else spec
-            if target in (base, "refs/heads/" + base):
+            if target.removeprefix("refs/heads/") in bases:
                 return True
-        if not refspecs and current_branch(cwd) == base:
+        if not refspecs and current_branch(cwd) in bases:
             return True
     return False
 
@@ -266,12 +294,12 @@ def reason(command, cwd, transcript=None):
     why = merge_reason(command, cwd)
     if why:
         return why
-    pr = contract_data(cwd).get("pr") or {}
-    if "push" in command and pushes_base(command, cwd, pr.get("base") or DEFAULT_BASE):
+    labelling = LABELLING.search(command)
+    bases, labels = protected(cwd) if "push" in command or labelling else (set(), set())
+    if "push" in command and pushes_base(command, cwd, bases):
         return ("Blocked by pothos: agents never push to the base branch; a pull request merges it, by a person or "
                 "through /pothos:tend's merge gate. The user can run it with `! git push ...`.")
-    if LABELLING.search(command):
-        labels = {DEFAULT_LABEL, (pr.get("auto_merge") or {}).get("label")} - {None}
+    if labelling:
         if any(re.search(r"(?<![\w-])" + re.escape(l) + r"(?![\w-])", command, re.I) for l in labels):
             return ("Blocked by pothos: the auto-merge label is the person's decision to let the pull request merge "
                     "itself. When they authorized this pull request, add it with tend's `merge_gate.py authorize`; "
