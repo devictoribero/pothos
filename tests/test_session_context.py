@@ -51,6 +51,29 @@ class SessionContextTest(unittest.TestCase):
         self.assertIn("/pothos:plant", text)
         self.assertIn("Never run `/setup-matt-pocock-skills`", text)
 
+    def commit_contract(self, data):
+        path = os.path.join(self.repo, ".pothos", "contract.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            json.dump(data, fh)
+
+    def test_a_committed_contract_is_handed_over_and_named_as_the_repositorys(self):
+        self.commit_contract({"version": 1, "verify": {"full": "npm run gate"}})
+        text = self.ctx()
+        self.assertIn("the contract this repository commits at `.pothos/contract.json`", text)
+        self.assertIn("npm run gate", text)
+        self.assertNotIn("private contract", text)
+
+    def test_a_private_contract_says_when_it_hides_a_committed_one(self):
+        self.write({"version": 1, "verify": {"full": "npm test"}})
+        self.assertNotIn(".pothos/contract.json", self.ctx())
+        self.commit_contract({"version": 1, "verify": {"full": "npm run gate"}})
+        text = self.ctx()
+        self.assertIn(f"the private contract `{self.path}`", text)
+        self.assertIn("npm test", text)
+        self.assertNotIn("npm run gate", text)
+        self.assertIn("also commits a contract at `.pothos/contract.json`", text)
+
     def artifacts_index(self, lines):
         folder = os.path.join(self.home, "artifacts", "github.com", "acme", "shop")
         os.makedirs(folder, exist_ok=True)

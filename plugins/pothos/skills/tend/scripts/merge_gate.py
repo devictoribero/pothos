@@ -26,8 +26,14 @@ check and the merge makes GitHub refuse it, and deletes the head branch on the r
 Once merged, a branch it cannot delete is kept and reported, never a failure. gh runs without GH_HOST when no
 remote of the checkout points at that host.
 
+The label, the base and the method come only from the trusted merge policy (contract.merge_policy): the private
+contract's `pr` section, or else the committed contract's as the remote's default branch has it, never as the pull
+request's own branch carries it. When there is no trusted section, or the working tree's differs from it, the pull
+request needs a person and `authorize` adds nothing.
+
 Exit codes: 0 ready (status), merged (merge) or labelled (authorize), 1 waiting (checks running, review pending, branch behind),
-2 no contract, 3 not a candidate (or nothing to authorize with), 4 needs a person (changes requested, conflicts with the base),
+2 no contract, 3 not a candidate (or nothing to authorize with), 4 needs a person (changes requested, conflicts with the base,
+no trusted merge policy or one the working tree changes),
 5 gh is missing or failed, 64 usage. Standard library only.
 """
 import json
@@ -186,10 +192,11 @@ def into_integration_branch(pr, data):
     return pr.get("baseRefName") != base_branch(data)
 
 
-def evaluate(pr, data, receipt_ok, checks_expected=False):
+def evaluate(pr, data, receipt_ok, checks_expected=False, policy_problem=None):
     """The verdict and the facts behind it. Pure: everything it needs comes in as arguments.
     checks_expected: the repository has workflows that run on this pull request, so no checks means not yet.
-    receipt_ok: a passing verify receipt exists for the head commit."""
+    receipt_ok: a passing verify receipt exists for the head commit.
+    policy_problem: why the contract's `pr` section cannot be trusted here; the pull request then needs a person."""
     auto = ((data.get("pr") or {}).get("auto_merge")) or {}
     label = auto.get("label")
     integration = into_integration_branch(pr, data)
@@ -263,6 +270,8 @@ def evaluate(pr, data, receipt_ok, checks_expected=False):
     if merge_state == "BLOCKED" and not (failed or pending or changes or threads):
         waiting.append("GitHub's branch rules block the merge (a required review or check)")
 
+    if policy_problem:
+        return NEEDS_PERSON, facts, [policy_problem] + person + waiting
     if not_candidate:
         otherwise = person + waiting
         return NOT_CANDIDATE, facts, not_candidate + [
@@ -373,6 +382,17 @@ def usage_error(args, repo, quote, ticket):
     return (quote is None) == (ticket is None) or (quote is not None and not quote.strip())
 
 
+def trusted_contract(root, path):
+    """The contract in use with its `pr` section replaced by the trusted one (contract.merge_policy), and why the
+    trusted one is missing or differs from the working tree's; None when they agree."""
+    try:
+        data = contract.load(path)
+    except (OSError, ValueError):
+        data = {}
+    trusted, _, problem = contract.merge_policy(root)
+    return {**(data if isinstance(data, dict) else {}), "pr": trusted or {}}, problem
+
+
 def main(argv):
     args = list(argv)
     repo, quote, ticket = take(args, "--repo"), take(args, "--quote"), take(args, "--ticket")
@@ -385,8 +405,11 @@ def main(argv):
     if not path:
         print("no pothos contract for this repository; run /pothos:plant", file=sys.stderr)
         return NO_CONTRACT
-    data = contract.load(path)
+    data, problem = trusted_contract(root, path)
     if command == "authorize":
+        if problem:
+            print(f"cannot authorize, a person decides: {problem}", file=sys.stderr)
+            return NEEDS_PERSON
         try:
             return authorize(root, data, number, quote and quote.strip(), ticket)
         except GhError as exc:
@@ -402,7 +425,7 @@ def main(argv):
         expected = not checks and expects_checks(root)
         needs_receipt = into_integration_branch(pr, data) or (not checks and not expected)
         receipt_ok = needs_receipt and receipt_passed(root, data, pr.get("headRefOid") or "")
-        verdict, facts, reasons = evaluate(pr, data, receipt_ok, expected)
+        verdict, facts, reasons = evaluate(pr, data, receipt_ok, expected, problem)
         report(verdict, facts, reasons)
         if command == "status" or verdict != READY:
             return verdict

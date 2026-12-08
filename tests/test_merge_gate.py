@@ -82,6 +82,12 @@ class EvaluateTest(unittest.TestCase):
         self.assertEqual(self.verdict(pr(), contract=contract)[0], merge_gate.NOT_CANDIDATE)
         self.assertEqual(self.verdict(pr(labels=[{"name": "ship-it"}]), contract=contract)[0], merge_gate.READY)
 
+    def test_an_untrusted_merge_policy_needs_a_person_before_anything_else(self):
+        for data in (pr(), pr(labels=[])):
+            verdict, _, reasons = merge_gate.evaluate(data, CONTRACT, False, policy_problem="no trusted merge policy: x")
+            self.assertEqual(verdict, merge_gate.NEEDS_PERSON)
+            self.assertEqual(reasons[0], "no trusted merge policy: x")
+
     def test_drafts_closed_and_unlabelled_pull_requests_are_not_candidates(self):
         for changes in ({"isDraft": True}, {"state": "MERGED"}, {"labels": []},
                         {"baseRefName": "feature/x", "labels": []}):
@@ -411,6 +417,64 @@ class MergeGateCliTest(unittest.TestCase):
         self.assertNotIn("pr edit", self.calls())
         self.contract({"pr": {"base": "main"}})
         self.assertEqual(self.gate("authorize", "7", "--quote", "merge it").returncode, 3)
+
+    def committed(self, data):
+        """Write .pothos/contract.json in the working tree, without committing it; data may be raw text."""
+        os.makedirs(os.path.join(self.repo, ".pothos"), exist_ok=True)
+        with open(os.path.join(self.repo, ".pothos", "contract.json"), "w") as fh:
+            fh.write(data if isinstance(data, str) else json.dumps({"version": 1, "verify": {"full": "true"}, **data}))
+
+    def push_default_branch(self, data):
+        """Commit .pothos/contract.json, written from data, as the tip of origin/main, the remote's default branch."""
+        self.committed(data)
+        git = ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "default branch"], check=True)
+        subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+        subprocess.run([*git, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], check=True)
+
+    def test_a_committed_contract_merges_on_the_policy_of_the_default_branch(self):
+        self.push_default_branch(CONTRACT)
+        self.pull_request()
+        result = self.gate("merge", "7")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"pr merge 7 --squash --match-head-commit {SHA}", self.calls())
+
+    def test_a_label_the_branch_supplies_needs_a_person(self):
+        self.push_default_branch({"pr": {"base": "main", "auto_merge": {"label": "ship-it"}}})
+        self.committed(CONTRACT)  # the branch renames the label to the one the pull request carries
+        self.pull_request()
+        result = self.gate("merge", "7")
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+        self.assertIn("verdict: needs a person: the merge policy differs from the trusted one", result.stdout)
+        self.assertIn("not the one on origin/main", result.stdout)
+        self.assertNotIn("pr merge", self.calls())
+
+    def test_a_committed_contract_the_default_branch_lacks_needs_a_person(self):
+        self.committed(CONTRACT)
+        self.pull_request()
+        result = self.gate("merge", "7")
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+        self.assertIn("verdict: needs a person: no trusted merge policy", result.stdout)
+        self.assertNotIn("pr merge", self.calls())
+
+    def test_an_invalid_committed_contract_needs_a_person(self):
+        self.push_default_branch(CONTRACT)
+        self.committed("{not json")
+        self.pull_request()
+        result = self.gate("merge", "7")
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+        self.assertIn("the merge policy differs from the trusted one", result.stdout)
+        self.assertNotIn("pr merge", self.calls())
+
+    def test_authorize_adds_nothing_without_a_trusted_merge_policy(self):
+        self.push_default_branch({"pr": {"base": "main", "auto_merge": {"label": "ship-it"}}})
+        self.committed({"pr": {"base": "main", "auto_merge": {"label": "bug"}}})
+        self.pull_request(labels=[])
+        result = self.gate("authorize", "7", "--quote", "merge it")
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+        self.assertIn("cannot authorize, a person decides", result.stderr)
+        self.assertNotIn("pr edit", self.calls())
 
     def test_authorize_needs_exactly_one_source(self):
         self.contract(CONTRACT)
