@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""SessionStart adapter: hand the repository's private contract to every skill as context.
+"""SessionStart adapter: hand the repository's contract to every skill as context.
 
 Matt Pocock's skills expect "the issue tracker should have been provided to you"; his setup skill
-writes that configuration into the repository. pothos keeps it in the private contract instead, and
+writes that configuration into the repository. pothos keeps it in the contract instead, and
 this hook prints it as session context, so his skills run unchanged and the repository stays untouched.
 
 Usage: session_context.py [DIR]   (DIR defaults to the cwd in the hook's stdin event, then the process cwd)
@@ -393,6 +393,12 @@ def build(start):
     return "\n\n".join(part for part in (text, artifacts_section(start)) if part)
 
 
+def contract_source(path, start):
+    if path == contract.repo_contract_path(start):
+        return f"the contract this repository commits at `{contract.REPO_CONTRACT}`"
+    return f"the private contract `{path}`, which lives outside the repository"
+
+
 def contract_section(start):
     try:
         path = contract.locate(start)
@@ -416,10 +422,14 @@ def contract_section(start):
     errors = contract.check(data, start, strict=False)
     sections = [
         "## pothos: this repository's contract",
-        f"The configuration below comes from the private contract `{path}`, which lives outside the repository. "
+        f"The configuration below comes from {contract_source(path, start)}. "
         "It is the configuration Matt Pocock's skills expect to be provided: never run `/setup-matt-pocock-skills`, "
         "and never write `docs/agents/` files or an `## Agent skills` block into the repository.",
     ]
+    if contract.hidden_repo_contract(start):
+        sections.append(f"This repository also commits a contract at `{contract.REPO_CONTRACT}`, which a checkout without "
+                        "the private file reads. The private one replaces it here: when the two differ, say so and ask "
+                        "which to keep.")
     if errors:
         sections.append("The contract has problems; mention them and suggest `/pothos:plant`:\n" + "\n".join(f"- {e}" for e in errors))
     sections.append(tracker_section(data, start))

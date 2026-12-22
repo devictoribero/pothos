@@ -75,7 +75,7 @@ Severity of the change (trivial, behaviour-preserving, behaviour-changing, API r
 
 The radius is measured with the anchored import (`from 'pkg'` or `from 'pkg/`), because unanchored, `vite` counts the files of `vitest`. Tooling configured by a file and imported by nobody (TypeScript, the linter, the bundler) is wide by definition: its radius is what it processes, not who imports it. `deps.py impact` applies both rules.
 
-A mechanical, green bump may still go alone when the policy file asks for it. There is no automatic exception for critical areas: which folder is critical is a fact of the repository, not of the private contract.
+A mechanical, green bump may still go alone when the policy file asks for it. There is no automatic exception for critical areas: which folder is critical is a fact of the repository, not of the contract.
 
 ## Confidence
 

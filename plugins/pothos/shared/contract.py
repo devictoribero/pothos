@@ -1,22 +1,35 @@
 #!/usr/bin/env python3
 """Locate, read, write and validate a pothos agent contract.
 
-Contracts are private: they live outside the repository, under
+Contracts are private by default: they live outside the repository, under
 $POTHOS_HOME (default $XDG_CONFIG_HOME/pothos, usually ~/.config/pothos)/contracts/, one file per repository,
 keyed by the origin remote (host/owner/repo.json). Every worktree and clone of
 the same repository shares one contract, and the repository itself is never
 touched. A repository without a remote is keyed by the path of its main worktree.
 
+A repository may commit its contract at .pothos/contract.json instead. A checkout with no
+private contract reads that file; the private contract wins when both exist. The `pr` section of a
+committed contract decides merges only as the remote's default branch has it (merge_policy).
+
 Usage:
-  contract.py path   [--repo DIR]           print where the contract for this repo lives
-  contract.py locate [--repo DIR]           print the path only if the contract exists
-  contract.py get KEY [--repo DIR]          print one value, KEY is dotted (verify.fast)
-  contract.py show   [--repo DIR]           print the whole contract
-  contract.py write  [--repo DIR]           read a contract as JSON on stdin, validate it
-                                            with --strict, and save it (nothing saved if invalid)
-  contract.py validate [FILE] [--strict] [--repo DIR]
+  contract.py path   [--in-repo] [--repo DIR]
+                                            print where the private contract for this repo lives;
+                                            --in-repo prints where the repository commits one
+  contract.py locate [--in-repo] [--repo DIR]
+                                            print the path of the contract in use, only if one exists
+  contract.py get KEY [--in-repo] [--repo DIR]
+                                            print one value, KEY is dotted (verify.fast)
+  contract.py show   [--in-repo] [--repo DIR]
+                                            print the whole contract
+  contract.py write  [--in-repo] [--repo DIR]
+                                            read a contract as JSON on stdin, validate it
+                                            with --strict, and save it (nothing saved if invalid);
+                                            --in-repo saves it inside the repository
+  contract.py validate [FILE] [--strict] [--in-repo] [--repo DIR]
                                             check against the schema; --strict also checks
                                             that referenced paths exist in the repository
+
+--in-repo makes locate, get, show and validate read the committed contract even when a private one exists.
 
 Exit codes: 0 ok, 1 invalid contract, 2 no contract found, 3 key not set, 64 usage error.
 Standard library only, so it runs anywhere python3 does.
@@ -34,6 +47,8 @@ PATH_FIELDS = ("docs.glossary", "docs.decisions", "docs.specs", "run.login", "pr
 # Folders a skill creates on first use: they must be relative and inside the repo, but may not exist yet.
 CREATED_LATER_FIELDS = ("tracker.path", "docs.prd", "deps.policy")
 CASE_INSENSITIVE_HOSTS = ("github.com", "gitlab.com", "bitbucket.org")
+# Where a repository commits its contract, relative to its root.
+REPO_CONTRACT = os.path.join(".pothos", "contract.json")
 
 EXIT_OK, EXIT_INVALID, EXIT_MISSING, EXIT_UNSET, EXIT_USAGE = 0, 1, 2, 3, 64
 
@@ -138,9 +153,91 @@ def contract_path(start):
     return os.path.join(pothos_home(), "contracts", key_for(start, "contracts") + ".json")
 
 
+def repo_contract_path(start):
+    return os.path.join(repo_root(start), REPO_CONTRACT)
+
+
 def locate(start):
-    path = contract_path(start)
-    return path if os.path.isfile(path) else None
+    """The contract in use: the private one, else the one the repository commits, else None."""
+    for path in (contract_path(start), repo_contract_path(start)):
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def hidden_repo_contract(start):
+    """The contract the repository commits when a private one replaces it here, else None."""
+    path = repo_contract_path(start)
+    return path if os.path.isfile(path) and os.path.isfile(contract_path(start)) else None
+
+
+def default_branch(start):
+    """The remote-tracking ref of origin's default branch: where refs/remotes/origin/HEAD points, else
+    origin/main or origin/master when the checkout has one; None otherwise."""
+    ref = git(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], start)
+    if ref:
+        return ref
+    for name in ("main", "master"):
+        if git(["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{name}"], start):
+            return f"refs/remotes/origin/{name}"
+    return None
+
+
+def pr_section(text, where):
+    """The `pr` section of a contract's JSON text, as (section, None), or (None, why it cannot be read)."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None, f"{where} is not valid JSON"
+    section = data.get("pr", {}) if isinstance(data, dict) else None
+    if not isinstance(section, dict):
+        return None, f"{where} has no `pr` object"
+    return section, None
+
+
+def file_pr_section(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return pr_section(fh.read(), path)
+    except OSError:
+        return None, f"{path} cannot be read"
+
+
+def committed_pr_section(root, ref):
+    """The `pr` section of the contract committed on ref, as (section, None), or (None, why there is none)."""
+    name = ref.removeprefix("refs/remotes/")
+    text = git(["show", f"{ref}:{REPO_CONTRACT.replace(os.sep, '/')}"], root)
+    if text is None:
+        return None, f"{REPO_CONTRACT} does not exist on {name}"
+    return pr_section(text, f"{REPO_CONTRACT} on {name}")
+
+
+def merge_policy(start):
+    """The contract's `pr` section read two ways, as (trusted, working, problem).
+
+    trusted: the section that may decide merges. The private contract's, which lives outside any branch, or
+    else the one committed on the remote's default branch, never the one a branch or the working tree carries.
+    working: the section of the contract in use in this checkout.
+    Each is None when it cannot be read. problem says why trusted is None, or that working differs from it;
+    None when they agree."""
+    root = repo_root(start)
+    private = contract_path(root)
+    if os.path.isfile(private):
+        section, why = file_pr_section(private)
+        return section, section, why and f"no trusted merge policy: {why}"
+    committed = repo_contract_path(root)
+    working = file_pr_section(committed)[0] if os.path.isfile(committed) else None
+    ref = default_branch(root)
+    if not ref:
+        return None, working, ("no trusted merge policy: no remote default branch to read "
+                               f"{REPO_CONTRACT} from (refs/remotes/origin/HEAD is unset)")
+    trusted, why = committed_pr_section(root, ref)
+    if why:
+        return None, working, f"no trusted merge policy: {why}"
+    if working != trusted:
+        return trusted, working, (f"the merge policy differs from the trusted one: the `pr` section of "
+                                  f"{REPO_CONTRACT} in this checkout is not the one on {ref.removeprefix('refs/remotes/')}")
+    return trusted, working, None
 
 
 def load(path):
@@ -248,8 +345,20 @@ def parse_flag(args, name):
     return None
 
 
-def missing(repo):
-    print(f"no contract for this repository; expected at {contract_path(repo)}", file=sys.stderr)
+def in_use(repo, in_repo):
+    """The contract a command reads: the committed one with --in-repo, else the one locate finds; None if absent."""
+    if not in_repo:
+        return locate(repo)
+    path = repo_contract_path(repo)
+    return path if os.path.isfile(path) else None
+
+
+def missing(repo, in_repo=False):
+    if in_repo:
+        print(f"no committed contract for this repository; expected at {repo_contract_path(repo)}", file=sys.stderr)
+    else:
+        print(f"no contract for this repository; expected at {contract_path(repo)} or, committed, at "
+              f"{repo_contract_path(repo)}", file=sys.stderr)
     return EXIT_MISSING
 
 
@@ -262,18 +371,20 @@ def main(argv):
     try:
         repo = os.path.abspath(parse_flag(args, "--repo") or os.getcwd())
         contract_path(repo)
+        in_repo = "--in-repo" in args
+        args = [a for a in args if a != "--in-repo"]
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return EXIT_USAGE
 
     if command == "path":
-        print(contract_path(repo))
+        print(repo_contract_path(repo) if in_repo else contract_path(repo))
         return EXIT_OK
 
     if command == "locate":
-        path = locate(repo)
+        path = in_use(repo, in_repo)
         if not path:
-            return missing(repo)
+            return missing(repo, in_repo)
         print(path)
         return EXIT_OK
 
@@ -281,9 +392,9 @@ def main(argv):
         if command == "get" and len(args) != 1:
             print("usage: contract.py get KEY", file=sys.stderr)
             return EXIT_USAGE
-        path = locate(repo)
+        path = in_use(repo, in_repo)
         if not path:
-            return missing(repo)
+            return missing(repo, in_repo)
         data = load(path)
         if command == "show":
             print(json.dumps(data, indent=2))
@@ -306,7 +417,7 @@ def main(argv):
         if errors:
             print("nothing saved")
             return EXIT_INVALID
-        path = contract_path(repo)
+        path = repo_contract_path(repo) if in_repo else contract_path(repo)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
@@ -319,9 +430,9 @@ def main(argv):
     if command == "validate":
         strict = "--strict" in args
         args = [a for a in args if a != "--strict"]
-        path = args[0] if args else locate(repo)
+        path = args[0] if args else in_use(repo, in_repo)
         if not path or not os.path.isfile(path):
-            return missing(repo)
+            return missing(repo, in_repo)
         try:
             data = load(path)
         except json.JSONDecodeError as exc:

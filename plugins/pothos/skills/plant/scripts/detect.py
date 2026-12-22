@@ -398,7 +398,7 @@ def detect(root):
     contract_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "shared", "contract.py")
     path = run([sys.executable, contract_script, "path", "--repo", root], root)
     report["contract_path"] = path
-    report["existing_contract"] = path if path and os.path.isfile(path) else None
+    report["existing_contract"] = run([sys.executable, contract_script, "locate", "--repo", root], root)
     return report
 
 

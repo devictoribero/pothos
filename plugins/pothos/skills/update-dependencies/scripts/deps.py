@@ -902,7 +902,8 @@ def main(argv):
             root = contract.repo_root(repo)
             path = contract.locate(root)
             if not path:
-                print(f"no pothos contract for this repository; run /pothos:plant (expected at {contract.contract_path(root)})", file=sys.stderr)
+                print(f"no pothos contract for this repository; run /pothos:plant (expected at {contract.contract_path(root)} "
+                      f"or, committed, at {contract.repo_contract_path(root)})", file=sys.stderr)
                 return NO_CONTRACT
             return plan(root, contract.load(path), only or None, today)
         if command == "impact":
