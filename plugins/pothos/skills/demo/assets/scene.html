@@ -1,0 +1,26 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+  html,body{margin:0;width:{{CANVAS_W}}px;height:{{CANVAS_H}}px;overflow:hidden}
+  body{background:
+    radial-gradient(1800px 1300px at 12% 8%, rgba(147,197,253,.55), transparent 60%),
+    radial-gradient(1600px 1200px at 92% 95%, rgba(129,140,248,.55), transparent 60%),
+    linear-gradient(140deg,#1e3a8a 0%,#1d4ed8 45%,#4f46e5 100%);}
+  .win{position:absolute;left:{{WIN_X}}px;top:{{WIN_Y}}px;width:{{WIN_W}}px;height:{{WIN_H}}px;border-radius:{{RADIUS}}px;background:#fff;
+    box-shadow:0 60px 160px rgba(15,23,42,.45),0 18px 48px rgba(15,23,42,.30),0 0 0 2px rgba(255,255,255,.18);overflow:hidden}
+  .bar{box-sizing:border-box;height:{{BAR}}px;background:#f1f3f5;border-bottom:2px solid #dfe3e8;display:flex;align-items:center;position:relative}
+  .dots{display:flex;gap:18px;margin-left:36px}
+  .dots i{width:26px;height:26px;border-radius:50%;display:block}
+  .nav{display:flex;gap:34px;margin-left:60px;color:#9aa1ab}
+  .nav svg{width:34px;height:34px}
+  .url{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:1180px;height:62px;border-radius:16px;background:#e3e6ea;
+    display:flex;align-items:center;justify-content:center;gap:14px;font:400 30px/1 -apple-system,'SF Pro Text','Helvetica Neue',sans-serif;color:#3f4650}
+  .url svg{width:24px;height:24px;color:#6b7280}
+</style></head><body>
+<div class="win"><div class="bar">
+  <div class="dots"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+  <div class="nav">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+  </div>
+  <div class="url"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V7a5 5 0 0 0-5-5zm-3 8V7a3 3 0 0 1 6 0v3H9z"/></svg>{{ADDRESS}}</div>
+</div></div>
+</body></html>

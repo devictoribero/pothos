@@ -94,6 +94,17 @@ Only when the user wants `update-dependencies` to run in this repository: the se
 - `gates`: ask for a command per package type only when `candidates` has a build script and the dependencies include a bundler or transpiler (`vite`, `esbuild`, `typescript`, `webpack`, `next`) or a database client (`prisma`, `@prisma/client`, `drizzle-orm`, `knex`): `{"^(vite|esbuild|typescript)$": "<build command>"}`. Never invent the command.
 - `dependency_bots` is not a contract field: report it. With Renovate or Dependabot present, the skill reads their open pull requests and leaves to them what they do.
 
+## demo
+
+Only when the user wants `demo` to record videos of this repository: without the section the skill stops and says so. Detection cannot find it; build it with the user from how the repository's own end-to-end tests run.
+
+- `recorder` and `command`: with Cypress in the dependencies, `cypress` and the command that runs one spec headless in Chrome against a URL and a config file, written with `{url}`, `{config}` and `{spec}` where those go, plus whatever the repository's own end-to-end script passes (an environment file, a flag). With another tool, `command` and the repository's own recorder; never invent one.
+- `config`, `specs`: the Cypress configuration file and the folder of end-to-end specs, only when they differ from `cypress.config.ts` and `cypress/e2e`.
+- `dev`, `url`: only when a recording should not share `run.dev` and `run.url`. Suggest a port of its own, so a recording never fights the server a person is using.
+- `address`: ask for the public address to draw in the browser frame; never a localhost one.
+- `voice`: ask, and leave it out for the system voice.
+- `allow_writes`: leave it out. The first rehearsal names every request it stopped; add a pattern only for one that changes nothing a person would see (a token refresh, analytics), and only with the user's yes.
+
 ## pr
 
 - `base`: `default_branch`. When it is null, ask; without a user, use `main` only if that branch exists and list it as an assumption.

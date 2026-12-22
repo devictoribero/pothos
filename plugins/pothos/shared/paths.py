@@ -62,6 +62,12 @@ def receipt_dir(root, commit):
     return os.path.join(contract.pothos_home(), "receipts", contract.key_for(root, "receipts"), commit)
 
 
+def demos_dir(root):
+    """Where demo keeps a repository's demo videos and their stages: $POTHOS_HOME/demos/<host>/<owner>/<repo>/.
+    The folder is not created here."""
+    return os.path.join(contract.pothos_home(), "demos", contract.key_for(root, "demos"))
+
+
 def evidence_dir(root):
     """Where evidence keeps the proof of the current branch: $POTHOS_HOME/evidence/<host>/<owner>/<repo>/<branch>/.
     The folder is not created here."""

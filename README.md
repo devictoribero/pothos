@@ -70,6 +70,7 @@ Only `version` and `verify.full` are required. The schema documents every field,
 | Design | `component-design` | Pothos | UI component APIs: composition, naming, accessibility, tests. |
 | Design | `codebase-design`, `domain-modeling`, `improve-codebase-architecture` | Pocock | Deep modules, glossary and decision records, architecture improvements. |
 | Explain | `explain`, `archify` | Pothos, tt-a1i | Local HTML explanations with diagrams, indexed for later sessions. |
+| Show | `demo` | Pothos | A narrated demo video of a feature for the people who use it: a script of steps a person approves, a rehearsal, a high-resolution recording, a voice, and the capture framed in a browser window with captions. Stored outside the repo. |
 | Other | `triage`, `handoff`, `writing-for-agents` | Pocock | Issue triage, session handoff, writing skills and agent docs. |
 
 ## Running unattended

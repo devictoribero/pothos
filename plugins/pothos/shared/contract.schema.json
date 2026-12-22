@@ -713,6 +713,68 @@
           }
         }
       }
+    },
+    "demo": {
+      "description": "How the demo skill records a narrated walkthrough video of the running app. Unset means this repository cannot record demos yet.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command"
+      ],
+      "properties": {
+        "recorder": {
+          "description": "cypress: demo copies its bundled recorder into the repository for the run (a config beside demo.config, a spec and a stage in demo.specs) and removes them after it. command: the repository has a recorder of its own, and demo.command is all that runs. Default cypress.",
+          "type": "string",
+          "enum": [
+            "cypress",
+            "command"
+          ]
+        },
+        "command": {
+          "description": "Runs the recorder from the repository root. `{url}` is replaced with the app's URL and, with recorder cypress, `{config}` and `{spec}` with the throwaway files to run. It receives DEMO_PLAN (the script with the app's URL, how long each step lasts, the pace of every action and the page size), DEMO_OUT (the folder to leave the take in), DEMO_MODE (record or rehearse) and DEMO_STAGE (the stage file, or empty).",
+          "type": "string",
+          "minLength": 1
+        },
+        "config": {
+          "description": "With recorder cypress: the repository's own Cypress configuration (.ts or .js), which the recorder extends. Default cypress.config.ts.",
+          "type": "string",
+          "minLength": 1
+        },
+        "specs": {
+          "description": "With recorder cypress: the folder of end-to-end specs, where the throwaway spec and stage go so their imports resolve like any other spec's. Default cypress/e2e.",
+          "type": "string",
+          "minLength": 1
+        },
+        "dev": {
+          "description": "Starts the app for a recording, when it differs from run.dev (a port of its own, so a recording never fights the server a person is using). Started only when nothing answers at the URL, and stopped after the run.",
+          "type": "string",
+          "minLength": 1
+        },
+        "url": {
+          "description": "Where the app answers for a recording, when it differs from run.url.",
+          "type": "string",
+          "minLength": 1
+        },
+        "address": {
+          "description": "The address drawn in the browser frame around the capture, such as app.example.com. Default: the host of the URL.",
+          "type": "string",
+          "minLength": 1
+        },
+        "voice": {
+          "description": "The macOS `say` voice that reads the narration (`say -v '?'` lists them). Default: the system voice.",
+          "type": "string",
+          "minLength": 1
+        },
+        "allow_writes": {
+          "description": "Requests every demo of this repository may really send while its steps play, as regular expressions tested against `METHOD url` (a token refresh, analytics). With recorder cypress, any other POST, PUT, PATCH or DELETE that no stage answered is stopped in the browser and fails the run. Keep it to what changes nothing a person would see; a write one demo needs goes in that demo's stage.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      }
     }
   }
 }
