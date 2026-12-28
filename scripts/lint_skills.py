@@ -3,7 +3,8 @@
 
 Checks:
 - SKILL.md has frontmatter with a name that matches its directory and a description.
-- The description fits in 1024 characters and SKILL.md stays under 300 lines.
+- The description fits in 1024 characters and SKILL.md stays under 300 lines (a pinned third-party
+  copy keeps the length its author gave it, since it is never edited here).
 - Files referenced as references/... or scripts/... from SKILL.md exist.
 - hooks/hooks.json parses, and every script a hook command names under ${CLAUDE_PLUGIN_ROOT} exists.
 - No file under the plugin matches scripts/forbidden-terms.txt.
@@ -43,6 +44,7 @@ def forbidden_patterns():
 def check_skills():
     errors = []
     skills_dir = os.path.join(PLUGIN, "skills")
+    vendored = vendored_paths()
     for name in sorted(os.listdir(skills_dir)):
         skill_dir = os.path.join(skills_dir, name)
         path = os.path.join(skill_dir, "SKILL.md")
@@ -65,7 +67,7 @@ def check_skills():
         elif len(description) > MAX_DESCRIPTION:
             errors.append(f"skills/{name}/SKILL.md: description is {len(description)} chars, max {MAX_DESCRIPTION}")
         lines = text.count("\n") + 1
-        if lines > MAX_SKILL_LINES:
+        if lines > MAX_SKILL_LINES and skill_dir not in vendored:
             errors.append(f"skills/{name}/SKILL.md: {lines} lines, max {MAX_SKILL_LINES}; move detail to references/")
         local_refs = set()
         for match in re.finditer(r"[^\s`'\"(]*?\b((?:references|scripts)/[\w./-]+\.\w+)", text):

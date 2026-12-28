@@ -10,6 +10,39 @@ lint = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lint)
 
 
+class CheckSkillsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.original = lint.PLUGIN
+        lint.PLUGIN = self.tmp.name
+
+    def tearDown(self):
+        lint.PLUGIN = self.original
+        self.tmp.cleanup()
+
+    def plugin(self, skills, vendored=()):
+        for name, lines in skills.items():
+            folder = os.path.join(lint.PLUGIN, "skills", name)
+            os.makedirs(folder)
+            with open(os.path.join(folder, "SKILL.md"), "w") as fh:
+                fh.write(f"---\nname: {name}\ndescription: x\n---\n" + "line\n" * lines)
+        with open(os.path.join(lint.PLUGIN, "vendor.json"), "w") as fh:
+            json.dump({"_comment": "x", **{name: {"local_path": f"skills/{name}"} for name in vendored}}, fh)
+
+    def test_a_long_skill_of_our_own_is_reported(self):
+        self.plugin({"ours": 400})
+        errors = lint.check_skills()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("skills/ours/SKILL.md: 405 lines, max 300", errors[0])
+
+    def test_a_long_pinned_copy_passes_and_keeps_its_other_checks(self):
+        self.plugin({"ours": 10, "theirs": 400}, vendored=["theirs"])
+        self.assertEqual(lint.check_skills(), [])
+        with open(os.path.join(lint.PLUGIN, "skills", "theirs", "SKILL.md"), "a") as fh:
+            fh.write("See `references/gone.md`.\n")
+        self.assertEqual(lint.check_skills(), ["skills/theirs/SKILL.md: references missing file references/gone.md"])
+
+
 class CheckHooksTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
