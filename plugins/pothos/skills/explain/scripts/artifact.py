@@ -40,8 +40,10 @@ import contract  # noqa: E402  (shared location and repo-key logic)
 TEMPLATE = os.path.join(HERE, "..", "assets", "page.html")
 NAV_RUNTIME = os.path.join(HERE, "..", "assets", "nav-runtime.js")
 NAV_TAG = '<script src="../nav.js"></script>'
-ARCHIFY_FALLBACK = "window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'"
-ARCHIFY_LIVE_OS = "apply(e.matches ? 'light' : 'dark');"
+# Archify 3.5 writes the same two lines without the spaces, so the spacing is free.
+ARCHIFY_FALLBACK = re.compile(r"window\.matchMedia\('\(prefers-color-scheme: light\)'\)\.matches\s*\?\s*'light'\s*:\s*'dark'")
+ARCHIFY_LIVE_OS = re.compile(r"apply\(e\.matches\s*\?\s*'light'\s*:\s*'dark'\);")
+ARCHIFY_ASKS_OS = re.compile(r"prefers-color-scheme:[^)]*\)['\"]\)\s*\.matches")
 
 
 def repo_folder(start):
@@ -139,17 +141,18 @@ def cmd_light(files):
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
         # Only the <html> tag's attribute: a CSS selector such as [data-theme="dark"] must stay as it is.
-        patched, on_html = re.subn(r'(<html\b[^>]*?)data-theme="dark"', r'\1data-theme="light"', text, count=1)
-        patched = patched.replace(ARCHIFY_FALLBACK, "'light'").replace(ARCHIFY_LIVE_OS, "return;")
-        if ARCHIFY_FALLBACK in text or on_html:
+        patched = re.sub(r'(<html\b[^>]*?)data-theme="dark"', r'\1data-theme="light"', text, count=1)
+        patched = ARCHIFY_LIVE_OS.sub("return;", ARCHIFY_FALLBACK.sub("'light'", patched))
+        # A page that would still ask the system is dark on a dark computer, so it must not pass as light.
+        if ARCHIFY_ASKS_OS.search(patched) or "'light'" not in patched or "data-theme" not in patched:
+            failed = True
+            print(f"not an archify page this script knows how to patch: {path}", file=sys.stderr)
+        elif patched != text:
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(patched)
             print(f"light by default: {path}")
-        elif "'light'" in text and ARCHIFY_LIVE_OS not in text and "data-theme" in text:
-            print(f"already light: {path}")
         else:
-            failed = True
-            print(f"not an archify page this script knows how to patch: {path}", file=sys.stderr)
+            print(f"already light: {path}")
     return 1 if failed else 0
 
 
@@ -162,7 +165,7 @@ def first_line(path):
     return ""
 
 
-RECEIPT_SUFFIXES = (".finalize.json", ".finalize-summary.json", ".browser-check.json", ".delivery.json")
+RECEIPT_SUFFIXES = (".finalize.json", ".finalize-summary.json", ".browser-check.json", ".delivery.json", ".delivery-pending.json")
 RECEIPT_FOLDERS = (".old-receipts",)
 
 

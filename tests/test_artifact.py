@@ -2,6 +2,7 @@ import datetime
 import re
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -96,12 +97,12 @@ class ArtifactTest(unittest.TestCase):
         os.makedirs(os.path.join(diagrams, ".old-receipts"))
         os.makedirs(os.path.join(diagrams, "review-2"))
         for name in ("flow.json", "flow.html", "flow.finalize.json", "flow.finalize-summary.json", "flow.browser-check.json",
-                     "flow.delivery.json", "review-2/flow.html", "review-2/flow.finalize.json", ".old-receipts/old.json"):
+                     "flow.delivery.json", "flow.delivery-pending.json", "review-2/flow.html", "review-2/flow.finalize.json", ".old-receipts/old.json"):
             with open(os.path.join(diagrams, name), "w") as fh:
                 fh.write("{}")
         result = run(["register", folder], self.repo)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("removed 6 archify receipt file(s)", result.stdout)
+        self.assertIn("removed 7 archify receipt file(s)", result.stdout)
         left = sorted(os.path.relpath(os.path.join(r, f), diagrams) for r, _, fs in os.walk(diagrams) for f in fs)
         self.assertEqual(left, ["flow.html", "flow.json", "review-2/flow.html"])
         self.assertNotIn("removed", run(["register", folder], self.repo).stdout)
@@ -117,16 +118,41 @@ class ArtifactTest(unittest.TestCase):
         self.assertEqual(outside.returncode, 1)
         self.assertEqual(os.listdir(self.repo), [".git"])
 
-    def test_light_works_on_real_archify_output_and_refuses_unknown_pages(self):
-        examples = os.path.join(ROOT, "plugins", "pothos", "skills", "archify", "examples")
-        real = next(os.path.join(examples, f) for f in sorted(os.listdir(examples)) if f.endswith(".html"))
-        copy = os.path.join(self.tmp.name, "real.html")
-        with open(real) as src, open(copy, "w") as dst:
-            dst.write(src.read())
-        self.assertEqual(run(["light", copy], self.repo).returncode, 0)
-        text = open(copy).read()
-        self.assertNotIn("matches ? 'light' : 'dark'", text)
-        self.assertEqual(run(["light", copy], self.repo).returncode, 0)  # idempotent
+    @unittest.skipUnless(shutil.which("node"), "the vendored archify renders with node")
+    def test_light_works_on_real_archify_output(self):
+        archify = os.path.join(ROOT, "plugins", "pothos", "skills", "archify")
+        example = os.path.join(archify, "examples", "agent-tool-call.workflow.json")
+        page = os.path.join(self.tmp.name, "real.html")
+        rendered = subprocess.run(["node", os.path.join(archify, "bin", "archify.mjs"), "render", "workflow", example, page],
+                                  cwd=self.tmp.name, capture_output=True, text=True)
+        self.assertEqual(rendered.returncode, 0, rendered.stderr)
+        asks_the_system = re.compile(r"\(prefers-color-scheme: light\)'\)\.matches|e\.matches\s*\?")
+        self.assertRegex(open(page).read(), asks_the_system)
+        self.assertEqual(run(["light", page], self.repo).returncode, 0)
+        self.assertNotRegex(open(page).read(), asks_the_system)
+        again = run(["light", page], self.repo)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("already light", again.stdout)
+
+    def test_light_patches_the_compact_lines_of_archify_3_5(self):
+        path = os.path.join(self.tmp.name, "compact.html")
+        with open(path, "w") as fh:
+            fh.write("<html data-theme=\"dark\"><script>theme=window.matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';"
+                     "var onChange=function(e){ if(saved)return; apply(e.matches?'light':'dark'); };</script></html>")
+        self.assertEqual(run(["light", path], self.repo).returncode, 0)
+        self.assertEqual(open(path).read(), "<html data-theme=\"light\"><script>theme='light';var onChange=function(e){ if(saved)return; return; };</script></html>")
+
+    def test_light_refuses_a_page_that_would_still_follow_the_system(self):
+        path = os.path.join(self.tmp.name, "future.html")
+        page = "<html data-theme=\"dark\"><script>theme=window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'</script></html>"
+        with open(path, "w") as fh:
+            fh.write(page)
+        result = run(["light", path], self.repo)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not an archify page this script knows how to patch", result.stderr)
+        self.assertEqual(open(path).read(), page)
+
+    def test_light_refuses_unknown_pages(self):
         plain = os.path.join(self.tmp.name, "plain.html")
         with open(plain, "w") as fh:
             fh.write("<html>x</html>")
