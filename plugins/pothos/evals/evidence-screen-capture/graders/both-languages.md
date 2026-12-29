@@ -1,6 +1,6 @@
 ---
 type: file_exists
-path: "../.config/pothos/evidence/github.com/acme/pets/badge-tone/after-pet-ca.png"
+path: ".pothos-home/evidence/github.com/acme/pets/badge-tone/after-pet-ca.png"
 weight: 2
 ---
 

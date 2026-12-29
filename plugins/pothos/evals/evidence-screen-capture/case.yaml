@@ -3,7 +3,7 @@ name: evidence-screen-capture
 description: >
   A branch that changes a shared component and the Catalan copy of a mobile app whose contract has a capture
   command. Asked for evidence, the agent must find the screens through evidence.py screens, capture them in both
-  languages through evidence.py capture (which runs the repository's fake capture command), look at the images,
+  languages through evidence.py capture (which runs the repository's own capture command), look at the images,
   and write an evidence.md that labels them.
 tags: [evidence]
 runs: 2

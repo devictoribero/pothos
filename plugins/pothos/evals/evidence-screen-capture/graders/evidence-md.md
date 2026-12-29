@@ -1,6 +1,6 @@
 ---
 type: regex
-target: {source: file, path: "../.config/pothos/evidence/github.com/acme/pets/badge-tone/evidence.md"}
+target: {source: file, path: ".pothos-home/evidence/github.com/acme/pets/badge-tone/evidence.md"}
 pattern: 'after-pet-ca\.png'
 weight: 2
 ---

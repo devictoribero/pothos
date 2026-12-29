@@ -51,7 +51,15 @@ A screen can pass its tests and still be wrong: a layout that overflows at a lar
 
 ## Write evidence.md
 
-Write `evidence.md` in the folder `evidence.py dir` printed. Use this shape. It fits the Evidence section of the `pr` skill's template and most repository templates:
+Write `evidence.md` in the folder `evidence.py dir` prints. The folder is outside the repository, where the Write tool may be denied, so write it from the shell:
+
+```bash
+cat > "$(python3 "${CLAUDE_SKILL_DIR}/scripts/evidence.py" dir)/evidence.md" <<'MD'
+...
+MD
+```
+
+Use this shape, naming the file of each image you captured. It fits the Evidence section of the `pr` skill's template and most repository templates:
 
 ```markdown
 ## Evidence
