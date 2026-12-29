@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Inspect a repository and print what plant needs to draft a contract, as JSON.
 
-Usage: detect.py [REPO_DIR]
+Usage: detect.py [REPO_DIR] [--in-repo]
+
+--in-repo compares the contract the repository commits, even when a private one replaces it here.
 
 Only reports facts found on disk, plus one bounded call to the origin remote for its default
 branch when the clone does not know it. It never guesses a command that is not declared
@@ -15,6 +17,8 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "shared"))
+import contract  # noqa: E402
+import fast_check  # noqa: E402
 import ui_check  # noqa: E402
 from contract import PR_TEMPLATES  # noqa: E402
 
@@ -312,7 +316,31 @@ def runner_prefix(pm):
     return {"npm": "npm run", "pnpm": "pnpm run", "yarn": "yarn", "bun": "bun run"}.get(pm, "npm run")
 
 
-def detect(root):
+def fast_drift(root, data):
+    """The contract's verify.fast against the root `check:fast` script, picked by the code the session context uses, so
+    the two agree. Only when the script exists: without it verify.fast is the repository's choice."""
+    pick = fast_check.discover(root, data)
+    named = (data.get("verify") or {}).get("fast")
+    if pick["source"] != "script" or named == pick["command"]:
+        return []
+    return [{"field": "verify.fast", "contract": named, "proposed": pick["command"],
+             "why": pick["why"] + (", and the contract names another command" if named else ", and the contract has no `verify.fast`")}]
+
+
+def contract_drift(root, path):
+    """Where the contract in use no longer agrees with the repository, each with the value that fixes it. Only what this
+    script can settle by itself; plant's audit mode compares the rest. Empty without a contract, with one that cannot be
+    read (`contract.py validate` says why), and under `workflow: repo`, which reads no fast check."""
+    try:
+        data = contract.load(path) if path else None
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict) or data.get("workflow") == "repo" or not isinstance(data.get("verify") or {}, dict):
+        return []
+    return fast_drift(root, data)
+
+
+def detect(root, in_repo=False):
     root = os.path.abspath(root)
     exists = lambda rel: os.path.exists(os.path.join(root, rel))
     report = {"root": root}
@@ -396,15 +424,18 @@ def detect(root):
     report["default_branch"] = default_branch(root)
 
     contract_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "shared", "contract.py")
-    path = run([sys.executable, contract_script, "path", "--repo", root], root)
+    which = ["--repo", root] + (["--in-repo"] if in_repo else [])
+    path = run([sys.executable, contract_script, "path", *which], root)
     report["contract_path"] = path
-    report["existing_contract"] = run([sys.executable, contract_script, "locate", "--repo", root], root)
+    report["existing_contract"] = run([sys.executable, contract_script, "locate", *which], root)
+    report["contract_drift"] = contract_drift(root, report["existing_contract"])
     return report
 
 
 if __name__ == "__main__":
-    target = sys.argv[1] if len(sys.argv) > 1 else "."
+    arguments = [a for a in sys.argv[1:] if a != "--in-repo"]
+    target = arguments[0] if arguments else "."
     if not os.path.isdir(target):
         print(f"not a directory: {target}", file=sys.stderr)
         sys.exit(64)
-    print(json.dumps(detect(target), indent=2))
+    print(json.dumps(detect(target, in_repo="--in-repo" in sys.argv[1:]), indent=2))

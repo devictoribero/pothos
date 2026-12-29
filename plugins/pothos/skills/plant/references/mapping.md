@@ -20,7 +20,7 @@ Never put a script that writes files, such as `format` with `--write` or `lint:f
 
 ## verify.fast
 
-1. Use `candidates.fast` if present.
+1. Use `candidates.fast` if present; `check:fast` before the others, because sessions run it whatever the contract says. An audit reports a contract that names another command, or none, in `contract_drift`.
 2. Otherwise chain the typecheck and lint candidates, when both exist and the body of neither runs a full build.
 3. Leave it out when the only option takes longer than a test run.
 

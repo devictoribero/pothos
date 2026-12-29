@@ -9,8 +9,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "plugins", "pothos", "skills", "plant", "scripts", "detect.py")
 
 
-def detect(repo):
-    out = subprocess.run([sys.executable, SCRIPT, repo], capture_output=True, text=True, check=True)
+def detect(repo, *flags):
+    out = subprocess.run([sys.executable, SCRIPT, repo, *flags], capture_output=True, text=True, check=True)
     return json.loads(out.stdout)
 
 
@@ -152,6 +152,54 @@ class DetectTest(unittest.TestCase):
         with open(committed, "w") as fh:
             fh.write('{"version": 1, "verify": {"full": "npm test"}}')
         self.assertEqual(os.path.realpath(detect(self.repo)["existing_contract"]), os.path.realpath(committed))
+
+    def contract(self, data, private=True):
+        """Save the repository's contract, private or committed, as text or as JSON."""
+        home = os.path.join(self.tmp.name, "pothos-home")
+        os.environ["POTHOS_HOME"] = home
+        subprocess.run(["git", "-C", self.repo, "remote", "add", "origin", "https://github.com/acme/pets.git"], capture_output=True)
+        path = os.path.join(home, "contracts", "github.com", "acme", "pets.json") if private else os.path.join(self.repo, ".pothos", "contract.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(data if isinstance(data, str) else json.dumps(data))
+
+    def test_a_verify_fast_that_is_not_the_check_fast_script_is_drift(self):
+        self.write("pnpm-lock.yaml", "")
+        self.write("package.json", json.dumps({"scripts": {"verify:fast": "v", "check:fast": "c", "lint": "l"}}))
+        self.contract({"version": 1, "verify": {"fast": "pnpm run lint", "full": "pnpm test"}})
+        drift = detect(self.repo)["contract_drift"]
+        self.assertEqual([(d["field"], d["contract"], d["proposed"]) for d in drift], [("verify.fast", "pnpm run lint", "pnpm run check:fast")])
+        self.assertIn("names another command", drift[0]["why"])
+
+    def test_a_contract_without_verify_fast_is_drift_while_the_script_exists(self):
+        self.write("package.json", json.dumps({"scripts": {"check:fast": "c"}}))
+        self.contract({"version": 1, "verify": {"full": "npm test"}})
+        drift = detect(self.repo)["contract_drift"]
+        self.assertEqual([(d["field"], d["contract"], d["proposed"]) for d in drift], [("verify.fast", None, "npm run check:fast")])
+        self.assertIn("has no `verify.fast`", drift[0]["why"])
+
+    def test_no_fast_drift_when_they_agree_or_there_is_nothing_to_compare(self):
+        self.assertEqual(detect(self.repo)["contract_drift"], [])  # no contract
+        self.write("package.json", json.dumps({"scripts": {"check:fast": "c", "lint": "l"}}))
+        for data in ({"version": 1, "verify": {"fast": "npm run check:fast", "full": "npm test"}},
+                     {"version": 1, "workflow": "repo"}, "{not json", "[]"):
+            with self.subTest(contract=data):
+                self.contract(data)
+                self.assertEqual(detect(self.repo)["contract_drift"], [])
+        self.write("package.json", json.dumps({"scripts": {"lint": "l"}}))
+        for verify in ({"fast": "npm run lint", "full": "npm test"}, {"full": "npm test"}):
+            with self.subTest(verify=verify):
+                self.contract({"version": 1, "verify": verify})
+                self.assertEqual(detect(self.repo)["contract_drift"], [])
+
+    def test_in_repo_compares_the_committed_contract_behind_a_private_one(self):
+        self.write("package.json", json.dumps({"scripts": {"check:fast": "c"}}))
+        self.contract({"version": 1, "verify": {"fast": "npm run check:fast", "full": "npm test"}})
+        self.contract({"version": 1, "verify": {"fast": "npm run old", "full": "npm test"}}, private=False)
+        self.assertEqual(detect(self.repo)["contract_drift"], [])
+        report = detect(self.repo, "--in-repo")
+        self.assertEqual([d["contract"] for d in report["contract_drift"]], ["npm run old"])
+        self.assertTrue(report["existing_contract"].endswith(os.path.join(".pothos", "contract.json")))
 
     def test_docs_agent_files_and_existing_contract(self):
         self.write("CONTEXT.md", "# Terms")
