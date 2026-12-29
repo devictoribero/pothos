@@ -21,6 +21,7 @@ import contract  # noqa: E402
 import fast_check  # noqa: E402
 import ui_check  # noqa: E402
 from contract import PR_TEMPLATES  # noqa: E402
+from paths import matches_any  # noqa: E402
 
 LOCKFILES = [
     ("pnpm-lock.yaml", "pnpm"),
@@ -211,9 +212,107 @@ def walk(root, depth):
         yield ("" if rel == "." else rel), dirs, files
 
 
+SCREEN_DIR_NAMES = {"screens", "pages"}
+EXPO_LAYOUT = re.compile(r"^_layout\.(tsx|jsx|ts|js)$")
+CAPTURE_SCRIPTS = ["screenshot", "screenshots"]
+COPY_EXTS = (".ts", ".js", ".mjs", ".json", ".json5", ".yml", ".yaml", ".po", ".properties", ".arb")
+# ISO 639-1, so that a folder of short names such as db.ts and ui.ts is not taken for copy.
+LANGUAGE_CODES = set("""aa ab ae af ak am an ar as av ay az ba be bg bh bi bm bn bo br bs ca ce ch co cr cs cu cv cy da de dv dz ee
+el en eo es et eu fa ff fi fj fo fr fy ga gd gl gn gu gv ha he hi ho hr ht hu hy hz ia id ie ig ii ik io is it iu ja jv ka kg ki kj
+kk kl km kn ko kr ks ku kv kw ky la lb lg li ln lo lt lu lv mg mh mi mk ml mn mr ms mt my na nb nd ne ng nl nn no nr nv ny oc oj om
+or os pa pi pl ps pt qu rm rn ro ru rw sa sc sd se sg si sk sl sm sn so sq sr ss st su sv sw ta te tg th ti tk tl tn to tr ts tt tw
+ty ug uk ur uz ve vi vo wa wo xh yi yo za zh zu""".split())
+
+
+def is_language(name):
+    """A language code, with or without a region or script: es, pt-BR, zh_Hans."""
+    match = re.match(r"^([a-z]{2})(?:[-_][A-Za-z0-9]{2,8})?$", name)
+    return bool(match) and match.group(1) in LANGUAGE_CODES
+
+
+def screen_patterns(folders):
+    """Folders of screens as the contract would name them: siblings such as features/cart/screens and
+    features/home/screens become one glob, features/*/screens, and a folder inside another is left out."""
+    outer = [f for f in folders if not any(f.startswith(other + "/") for other in folders)]
+    groups = {}
+    for folder in outer:
+        parent, name = os.path.split(folder)
+        above = os.path.dirname(parent)
+        groups.setdefault(f"{above}/*/{name}" if above else folder, []).append(folder)
+    return sorted(pattern if len(members) > 1 else members[0] for pattern, members in groups.items())
+
+
+def screen_facts(root, manifests):
+    """Candidates for ui.screens: folders named screens or pages that hold components, and the layouts of an Expo
+    Router app, whose routes live under app/ or src/app/."""
+    folders = []
+    for rel, _, _ in walk(root, 6):
+        name = os.path.basename(rel).lower()
+        extensions = COMPONENT_EXTS + ((".js",) if name == "screens" else ())
+        if name in SCREEN_DIR_NAMES and any(f.endswith(extensions) for _, _, fs in walk(os.path.join(root, rel), 3) for f in fs):
+            folders.append(rel)
+    layouts = set()
+    for rel, manifest in manifests:
+        if "expo-router" not in {**(manifest.get("dependencies") or {}), **(manifest.get("devDependencies") or {})}:
+            continue
+        for routes in ("app", "src/app"):
+            base = os.path.join(rel, routes) if rel else routes
+            found = [f for _, _, fs in walk(os.path.join(root, base), 6) for f in fs if EXPO_LAYOUT.match(f)]
+            layouts |= {f"{base}/**/{name}" for name in found}
+    return screen_patterns(folders) + sorted(layouts)
+
+
+def locale_facts(root):
+    """Candidates for ui.locales and ui.languages: a folder with one file per language (es.ts, ca.json), or with one folder
+    per language (es/common.json), which the contract writes with `{lang}`. At least two languages, and nothing else in
+    the folder but an index, types and tests. The codes are sorted: which one comes first is the person's answer."""
+    found = []
+    for rel, dirs, files in walk(root, 6):
+        stems = {f.split(".")[0] for f in files if f.endswith(COPY_EXTS) and not re.search(r"\.(d|test|spec)\.[^.]+$", f)} - {"index", "types"}
+        if len(stems) > 1 and all(map(is_language, stems)):
+            found.append({"path": rel or ".", "languages": sorted(stems)})
+        elif rel and len(dirs) > 1 and all(map(is_language, dirs)):
+            extensions = sorted({os.path.splitext(f)[1] for d in dirs for f in os.listdir(os.path.join(root, rel, d)) if f.endswith(COPY_EXTS)})
+            found += [{"path": f"{rel}/{{lang}}/*{ext}", "languages": sorted(dirs)} for ext in extensions]
+    return found
+
+
+def quiet_command(root, pkg, pm, rel, name, script):
+    """A script run from the repository root whose stdout is the script's alone. evidence reads every line a capture
+    command prints as an image path, and package managers print a header there unless told not to. npm also needs `--`
+    before the arguments evidence adds, or it takes `--lang` and `--out` for its own."""
+    if pm == "pnpm":
+        return f"pnpm --silent --filter {name} {script}" if rel else f"pnpm --silent run {script}"
+    if pm == "yarn":
+        modern = os.path.exists(os.path.join(root, ".yarnrc.yml")) or re.match(r"yarn@([2-9]|\d\d)", str((pkg or {}).get("packageManager", "")))
+        if modern:  # prints no header, and has no --silent
+            return f"yarn workspace {name} {script}" if rel else f"yarn {script}"
+        return f"yarn --silent --cwd {rel} {script}" if rel else f"yarn --silent {script}"
+    if pm == "bun":
+        return f"bun run --silent --cwd {rel} {script}" if rel else f"bun run --silent {script}"
+    return f"npm run --silent {script}" + (f" --workspace {rel}" if rel else "") + " --"
+
+
+def capture_facts(root, pkg, pm):
+    """Candidates for run.capture, or an app's capture: a declared script named screenshot or screenshots."""
+    found = []
+    for rel, manifest in all_manifests(root, pkg):
+        scripts = manifest.get("scripts") or {}
+        script = next((name for name in CAPTURE_SCRIPTS if name in scripts), None)
+        if script:
+            name = manifest.get("name") or os.path.basename(rel)
+            found.append({"command": quiet_command(root, pkg, pm, rel, name, script), "body": scripts[script], "declared_in": rel or "."})
+    return found
+
+
+def all_manifests(root, pkg):
+    """(folder, package.json) of the root, as "", and of every workspace package."""
+    return [("", pkg or {})] + (workspace_manifests(root, pkg) if pkg else [])
+
+
 def ui_facts(root, pkg, pm):
     """Facts plant needs for the contract's ui section. Candidates only: the model and the user choose."""
-    manifests = [("", pkg or {})] + (workspace_manifests(root, pkg) if pkg else [])
+    manifests = all_manifests(root, pkg)
     folders, tokens, storybook_dirs, sources = [], [], [], []
     for rel, dirs, files in walk(root, 6):
         name = os.path.basename(rel).lower()
@@ -258,6 +357,8 @@ def ui_facts(root, pkg, pm):
         "icon_packages": [{"package": p, "declared_in": declared[p], "imports": imports[p]} for p in sorted(declared, key=lambda p: -imports[p])],
         "storybook_config": storybook_dirs,
         "preview_scripts": preview,
+        "screens": screen_facts(root, manifests),
+        "locales": locale_facts(root),
     }
 
 
@@ -327,17 +428,37 @@ def fast_drift(root, data):
              "why": pick["why"] + (", and the contract names another command" if named else ", and the contract has no `verify.fast`")}]
 
 
+def pattern_drift(root, data):
+    """The globs and `{lang}` patterns of ui.screens and ui.locales that match no file any more. `contract.py validate
+    --strict` only looks at the folder before the first wildcard, and at plain paths, which it reports itself."""
+    run_section = data.get("run") if isinstance(data.get("run"), dict) else {}
+    apps = run_section.get("apps") if isinstance(run_section.get("apps"), list) else []
+    sections = [("ui", data.get("ui"))] + [(f"run.apps[{i}].ui", app.get("ui")) for i, app in enumerate(apps) if isinstance(app, dict)]
+    patterns = [(f"{where}.{key}[{i}]", pattern) for where, ui in sections if isinstance(ui, dict) for key in ("screens", "locales")
+                for i, pattern in enumerate(ui.get(key) if isinstance(ui.get(key), list) else [])
+                if isinstance(pattern, str) and re.search(r"[*?]|\{lang\}", pattern)]
+    if not patterns:
+        return []
+    files = []
+    for base, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git")]
+        files += [os.path.relpath(os.path.join(base, name), root) for name in names]
+    return [{"field": field, "contract": pattern, "proposed": None, "why": "no file in the repository matches it"}
+            for field, pattern in patterns if not any(matches_any(f, [pattern]) for f in files)]
+
+
 def contract_drift(root, path):
-    """Where the contract in use no longer agrees with the repository, each with the value that fixes it. Only what this
-    script can settle by itself; plant's audit mode compares the rest. Empty without a contract, with one that cannot be
-    read (`contract.py validate` says why), and under `workflow: repo`, which reads no fast check."""
+    """Where the contract in use no longer agrees with the repository, each with the value that fixes it when
+    there is only one. Only what this script can settle by itself; plant's audit mode compares the rest. Empty without a
+    contract, with one that cannot be read (`contract.py validate` says why), and under `workflow: repo`, which reads no
+    fast check."""
     try:
         data = contract.load(path) if path else None
     except (OSError, ValueError):
         return []
     if not isinstance(data, dict) or data.get("workflow") == "repo" or not isinstance(data.get("verify") or {}, dict):
         return []
-    return fast_drift(root, data)
+    return fast_drift(root, data) + pattern_drift(root, data)
 
 
 def detect(root, in_repo=False):
@@ -421,6 +542,7 @@ def detect(root, in_repo=False):
         "local_dir": next((d for d in [".scratch", "docs/plans"] if exists(d)), None),
     }
     report["ui"] = ui_facts(root, pkg, pm)
+    report["capture_scripts"] = capture_facts(root, pkg, pm)
     report["default_branch"] = default_branch(root)
 
     contract_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "shared", "contract.py")
