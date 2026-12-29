@@ -460,7 +460,8 @@ def deps_section(data):
              f"cooling-off {deps['cooling_off_days']} days" if deps.get("cooling_off_days") is not None else None]
     detail = " (" + ", ".join(f for f in facts if f) + ")" if any(facts) else ""
     return ("### Dependencies\n\nDependency updates go through `/pothos:update-dependencies`" + detail +
-            ". Outside it, bump a dependency only when the task needs it, and say so in the pull request.")
+            ": it bumps only with an evidenced driver. Outside it, bump one only when the task needs it, and "
+            "say so in the pull request.")
 
 
 def pr_template_on_disk(start):
