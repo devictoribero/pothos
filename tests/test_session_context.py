@@ -6,7 +6,28 @@ import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SCRIPT = os.path.join(ROOT, "plugins", "pothos", "shared", "session_context.py")
+SHARED = os.path.join(ROOT, "plugins", "pothos", "shared")
+SCRIPT = os.path.join(SHARED, "session_context.py")
+TEMPLATES = os.path.join(SHARED, "vendor", "pocock-setup")
+# Claude Code writes a hook's additionalContext to a file above about 10,000 characters and shows the session only the
+# path, which a sandboxed session cannot read; everything the contract says is lost then.
+CONTEXT_LIMIT = 10000
+SHORTENED = "some parts below are short"
+
+
+def unset_fields(schema, value, where=""):
+    """The dotted fields of a schema that a contract leaves out."""
+    missing = []
+    for key, child in (schema.get("properties") or {}).items():
+        field = f"{where}{key}"
+        if key not in value:
+            missing.append(field)
+        elif child.get("type") == "object":
+            missing += unset_fields(child, value[key], field + ".")
+        elif child.get("type") == "array":
+            for item in value[key]:
+                missing += unset_fields(child.get("items") or {}, item, field + "[].") if isinstance(item, dict) else []
+    return missing
 
 
 def context(cwd, stdin=None, args=None, env=None):
@@ -238,28 +259,133 @@ class SessionContextTest(unittest.TestCase):
         self.assertIn("**Fast check: none**", text)
         self.assertIn("run the gate before each commit", text)
 
-    def test_the_verification_section_stays_small_and_a_monorepo_contract_fits_the_context_limit(self):
-        """Claude Code writes a hook's additionalContext to a file above about 10,000 characters and shows the session
-        only the path, which a sandboxed session cannot read; everything the contract says is lost then. The vendored
-        tracker and domain templates alone cost 4,000 characters, so a three-app monorepo with a local tracker and
-        auto-merge fits only just: 9,600 with a root check:fast, 10,000 when the fallback lists the packages. This
-        guards the verification section's share and the total for the check:fast case."""
-        self.repo_file("package.json", {"name": "shop", "workspaces": ["apps/*"], "scripts": {"validate": "turbo validate", "check:fast": "turbo check:fast"}})
+    def three_apps(self, scripts):
+        self.repo_file("package.json", {"name": "shop", "workspaces": ["apps/*"], "scripts": {"validate": "turbo validate", **scripts}})
         self.repo_file("pnpm-lock.yaml", "")
         for app in ("web", "mobile", "api"):
             self.repo_file(f"apps/{app}/package.json", {"name": app, "scripts": {"lint": "eslint .", "test:unit": "jest", "type-check": "tsc"}})
-        self.write({"version": 1, "verify": {"full": "pnpm run validate"},
-                    "run": {"setup": "pnpm install && pnpm run db:generate", "dev": "pnpm run dev", "url": "http://localhost:3000",
-                            "apps": [{"name": "web", "path": "apps/web", "dev": "pnpm --filter web dev", "screenshots": "web"},
-                                     {"name": "mobile", "path": "apps/mobile", "screenshots": "ios-simulator"},
-                                     {"name": "api", "path": "apps/api", "screenshots": "none"}]},
-                    "tracker": {"kind": "local", "path": ".scratch"},
-                    "pr": {"base": "main", "auto_merge": {"label": "auto-merge"}}})
+
+    def test_a_monorepo_contract_fits_the_context_limit_with_nothing_shortened(self):
+        for scripts in ({"check:fast": "turbo check:fast"}, {}):
+            self.three_apps(scripts)
+            self.write({"version": 1, "verify": {"full": "pnpm run validate"},
+                        "run": {"setup": "pnpm install && pnpm run db:generate", "dev": "pnpm run dev", "url": "http://localhost:3000",
+                                "apps": [{"name": "web", "path": "apps/web", "dev": "pnpm --filter web dev", "screenshots": "web"},
+                                         {"name": "mobile", "path": "apps/mobile", "screenshots": "ios-simulator"},
+                                         {"name": "api", "path": "apps/api", "screenshots": "none"}]},
+                        "tracker": {"kind": "local", "path": ".scratch"},
+                        "pr": {"base": "main", "auto_merge": {"label": "auto-merge"}}})
+            text = self.ctx()
+            self.assertLess(len(text), 9000, f"the session context is {len(text)} characters")
+            self.assertNotIn(SHORTENED, text)
+            if scripts:
+                section = text.split("### Verification")[1].split("\n### ")[0]
+                self.assertIn("**Fast check: `pnpm run check:fast`**", section)
+                self.assertLess(len(section), 2500, f"the verification section is {len(section)} characters")
+
+    def full_contract(self, kind):
+        """Every field of the schema that can reach the context, in a three-app monorepo where each app has its own ui."""
+        ui = lambda folder: {"components": [f"{folder}/components/ui", f"{folder}/components/common"], "tokens": [f"{folder}/styles/tokens.css"],
+                             "screens": [f"{folder}/features/*/screens", f"{folder}/app/**/_layout.tsx"], "locales": [f"{folder}/i18n/locales"],
+                             "languages": ["es", "ca", "en"], "icons": "lucide-react",
+                             "preview": {"command": "pnpm run storybook", "url": "http://localhost:6006"}}
+        capture = lambda folder: {"command": "pnpm run screenshot", "doc": f"{folder}/docs/screenshots.md"}
+        apps = [{"name": name, "path": f"apps/{name}", "dev": f"pnpm --filter {name} dev", "url": "http://localhost:3000", "mocked": True,
+                 "screenshots": shots, "capture": capture(f"apps/{name}"), "ui": ui(f"apps/{name}")}
+                for name, shots in (("web", "web"), ("mobile", "ios-simulator"), ("api", "none"))]
+        roles = ("needs-triage", "needs-info", "ready-for-agent", "ready-for-human", "wontfix")
+        return {
+            "version": 1,
+            "verify": {"fast": "pnpm run lint", "full": "pnpm run validate", "e2e": "pnpm run e2e",
+                       "mutation": {"command": "npx stryker run --incremental --mutate {files} --concurrency 5",
+                                    "report": "$POTHOS_MUTATION_OUT/mutation.json", "exclude": ["**/generated/**"]}},
+            "run": {"setup": "pnpm install && pnpm run db:generate", "dev": "pnpm run dev", "url": "http://localhost:3000", "mocked": True,
+                    "login": "docs/login.md", "screenshots": "web", "capture": capture("."), "apps": apps,
+                    "environments": [{"name": name, "dev": f"pnpm run dev:{name}", "e2e": f"pnpm run e2e:{name}", "note": "the backend team"}
+                                     for name in ("dev", "demo")]},
+            "docs": {"glossary": "CONTEXT.md", "decisions": "docs/decisions", "specs": "docs/specs", "prd": "docs/prd"},
+            "tracker": {"kind": kind, "project": "SHOP", "skill": "to-tracker", "path": ".scratch",
+                        "labels": {role: f"triage:{role}" for role in roles}},
+            "review": {"skills": ["i18n-review", "ui-review"], "standards": ["docs/conventions.md", "docs/style.md"]},
+            "build": {"skills": ["ui-primitives", "forms"]}, "ui": ui("packages/ui"),
+            "deps": {"exclude": ["@acme/*"], "cooling_off_days": 7, "dead_line_months": 12, "review_budget": 3, "label": "deps",
+                     "policy": "docs/dependencies.md", "gates": {"^vite$": "pnpm run build"}},
+            "pr": {"base": "main", "template": ".github/pull_request_template.md", "evidence": "github-release",
+                   "auto_merge": {"label": "auto-merge", "method": "squash"}},
+        }
+
+    def test_the_full_contract_of_the_limit_test_leaves_no_field_out(self):
+        with open(os.path.join(SHARED, "contract.schema.json"), encoding="utf-8") as fh:
+            schema = json.load(fh)
+        self.assertEqual(unset_fields(schema, self.full_contract("local")), ["$schema", "workflow", "pr.risk", "demo"],
+                         "only fields that never reach the context may be missing from it")
+
+    def test_a_contract_with_every_field_set_fits_the_context_limit(self):
+        """With a check:fast script that makes verify.fast stale, with the contract's own, and with the fallback."""
+        self.artifacts_index(["checkout", "refunds"])
+        for kind in ("none", "local", "github", "gitlab", "jira", "linear"):
+            for fast in ("script", "contract", "fallback"):
+                with self.subTest(tracker=kind, fast=fast):
+                    self.three_apps({"check:fast": "turbo check:fast"} if fast == "script" else {})
+                    data = self.full_contract(kind)
+                    if fast == "fallback":
+                        del data["verify"]["fast"]
+                    self.write(data)
+                    text = self.ctx()
+                    self.assertLess(len(text), CONTEXT_LIMIT, f"the session context is {len(text)} characters")
+                    for heading in ("Issue tracker", "Triage labels", "Domain docs", "Verification", "Running the app",
+                                    "Coding standards", "Dependencies", "Pull requests", "Earlier explanations"):
+                        self.assertIn(f"### {heading}", text)
+
+    def test_a_shortened_part_names_the_field_that_has_the_rest(self):
+        self.three_apps({})
+        self.write(self.full_contract("local"))
         text = self.ctx()
-        section = text.split("### Verification")[1].split("\n### ")[0]
-        self.assertIn("**Fast check: `pnpm run check:fast`**", section)
-        self.assertLess(len(section), 2500, f"the verification section is {len(section)} characters")
-        self.assertLess(len(text), 9900, f"the session context is {len(text)} characters")
+        self.assertIn(SHORTENED, text)
+        plugin = text.split("`<pothos>` stands for `")[1].split("`")[0] if "`<pothos>` stands for" in text else ""
+        command = text.split("Read it with `")[1].split(" <field>`")[0].replace("<pothos>", plugin)
+        self.assertIn("`apps/web`, `apps/mobile`, `apps/api`: each has its own, instead of the above. Read its `ui` in `run.apps`", text)
+        for field in ("run.apps", "ui", "run.environments"):
+            self.assertIn(f"`{field}`", text)
+            shown = subprocess.run(f"{command} {field}", shell=True, cwd=self.repo, capture_output=True, text=True, env={**os.environ, **self.env})
+            self.assertEqual(shown.returncode, 0, shown.stderr)
+            json.loads(shown.stdout)
+
+    def test_the_context_says_how_long_it_is(self):
+        self.write({"version": 1, "verify": {"full": "npm test"}})
+        body, note = self.ctx().split("\n\n<!-- pothos context: ")
+        self.assertEqual(note, f"{len(body)} of about 10000 characters -->")
+
+    def test_the_tracker_and_domain_sections_point_at_templates_that_say_the_same(self):
+        """The sections are written by hand from pinned copies: when an update drops something they rely on, this fails."""
+        relied_on = {
+            "issue-tracker-local.md": ["<feature-slug>/spec.md", "issues/<NN>-<slug>.md", "`Status:`", "`Blocked by: NN, NN`",
+                                       "## Comments", "Status: claimed", "## Answer", "Status: resolved", "map.md", "`Type:`"],
+            "issue-tracker-github.md": ["gh issue create --title", "gh issue view", "--json number,title,body,labels,comments",
+                                        "gh issue list --state open", "gh issue comment", "--add-label", "gh issue close", "--parent <parent>",
+                                        "Part of #", "issues/<child>/dependencies/blocked_by -F issue_id=", "--add-assignee @me",
+                                        "PRs as a request surface: no"],
+            "issue-tracker-gitlab.md": ["glab issue create --title", "glab issue view", "glab issue list", "glab issue note",
+                                        "glab issue update", "--unlabel", "glab issue close", "/blocked_by #", "Part of #", "--assignee @me",
+                                        "MRs as a request surface: no"],
+            "domain.md": ["GLOSSARY-MAP.md", "src/<context>/docs/adr/", "proceed silently", "/domain-modeling"],
+        }
+        for name, facts in relied_on.items():
+            path = os.path.join(TEMPLATES, name)
+            with open(path, encoding="utf-8") as fh:
+                template = fh.read()
+            for fact in facts:
+                self.assertIn(fact, template, f"{name} no longer says {fact}; update session_context.py")
+            kind = name.removeprefix("issue-tracker-").removesuffix(".md")
+            self.write({"version": 1, "verify": {"full": "npm test"}, "tracker": {"kind": "local" if kind == "domain" else kind}})
+            self.assertIn(f"`{path}`", self.ctx())
+
+    def test_the_rule_of_a_ui_block_is_said_once_across_apps(self):
+        apps = [{"name": name, "path": f"apps/{name}", "ui": {"components": [f"apps/{name}/ui"]}} for name in ("web", "mobile")]
+        self.write({"version": 1, "verify": {"full": "npm test"}, "run": {"apps": apps}})
+        text = self.ctx()
+        self.assertIn("  - Shared components: `apps/web/ui`. Search them before creating a component", text)
+        self.assertIn("  - Shared components: `apps/mobile/ui`.\n", text)
 
     def verification_section(self):
         text = self.ctx()
@@ -301,7 +427,7 @@ class SessionContextTest(unittest.TestCase):
                                       "capture": {"command": "pnpm screenshot", "doc": "docs/screenshots.md"},
                                       "ui": {"screens": ["apps/mobile/features/*/screens"], "locales": ["apps/mobile/i18n"],
                                              "languages": ["es", "ca"]}}]}})
-        text = context(self.repo, env=self.env)
+        text = self.ctx()
         self.assertIn("without a device: `pnpm screenshot <screen> --lang <codes>` through `evidence.py capture`", text)
         self.assertIn("Screens and layouts: `apps/mobile/features/*/screens`", text)
         self.assertIn("User-facing copy per language: `apps/mobile/i18n`", text)
