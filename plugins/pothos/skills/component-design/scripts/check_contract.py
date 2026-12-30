@@ -6,7 +6,8 @@ A bullet counts as covered when some test name (it/test('...')) shares most of i
 words. Contract bullets are written as facts ("Focus stays on the header after sorting") and
 tests in their own voice ("keeps focus on the header after sorting"), so matching is by words,
 not exact text. Exit code 1 when a bullet has no test. Review the pairs it prints: a low-score
-match may be a different test.
+match may be a different test. A bullet and a test where only one says "not" or "never" state opposite things,
+so they never match, however many words they share.
 """
 import os, re, sys
 
@@ -15,6 +16,8 @@ STOP = set("""a an the and or of to in on at by for with without from into is ar
 that this these those when while then than every each any all no not never only also so can cannot
 does do doesn't don't has have their there them they which who whose what will would should must
 own one same until after before over under""".split())
+
+NEGATION = re.compile(r"\b(?:not|never|no|none|nothing|neither|cannot)\b|n['’]t\b", re.I)
 
 def words(text):
     text = re.sub(r"`([^`]*)`", r" \1 ", text)
@@ -72,19 +75,22 @@ def main(argv):
     missing = 0
     for section, b in bullets:
         bw = words(b)
-        best, score = None, 0.0
+        best, score, opposite = None, 0.0, None
         for t, w in tw:
             if not bw or not w: continue
             shared = len(bw & w)
             # recall: how much of the bullet the test covers; precision: how much of the test is about the bullet.
             # A bullet that adds an explanation after the fact still matches a test that names the fact.
             s = max(shared / len(bw), (shared / len(w)) if shared >= 3 else 0.0)
-            if s > score: best, score = t, s
+            if bool(NEGATION.search(b)) != bool(NEGATION.search(t)):
+                if s >= 0.5: opposite = t
+            elif s > score: best, score = t, s
         ok = score >= 0.5
         missing += not ok
         mark = "ok " if ok else "MISSING"
         print(f"[{mark}] {section}: {b[:100]}")
         if best: print(f"        best test ({score:.0%}): {best[:100]}")
+        if not ok and opposite: print(f"        says the opposite (only one of the two is negative): {opposite[:100]}")
     print(f"{len(bullets) - missing}/{len(bullets)} contract bullets have a matching test ({len(tests)} tests read)")
     return 1 if missing else 0
 
