@@ -511,6 +511,7 @@ class VerifyTest(unittest.TestCase):
         self.assertEqual(receipt["cache"], shared)
         self.assertIn("File exists", receipt["error"])
 
+    @unittest.skipIf(os.geteuid() == 0, "root writes into a read-only folder")
     def test_a_cache_that_cannot_be_published_is_an_error_receipt(self):
         self.contract({"verify": {"fast": "echo ok", "mutation": {"command": self.CACHE_COMMAND}}})
         self.branch_with("src/a.py")

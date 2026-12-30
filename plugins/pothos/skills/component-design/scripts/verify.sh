@@ -42,18 +42,29 @@ OVERLAY="${2:-}"
 if [[ -n "$OVERLAY" ]]; then
   [[ -d "$OVERLAY/src" ]] || { echo "Overlay $OVERLAY has no src/: put the files to verify under src/ as they sit in the project." >&2; exit 1; }
 fi
-rsync -a --exclude node_modules --exclude .git --exclude build --exclude dist --exclude .next "$PROJECT"/ "$SCRATCH"/
-mkdir -p "$SCRATCH/node_modules"
-for p in "$PROJECT"/node_modules/* "$PROJECT"/node_modules/.bin; do [[ -e "$p" ]] && ln -s "$p" "$SCRATCH/node_modules/"; done
+# A package's tsconfig often extends the monorepo's (../../tsconfig.base.json), so the copy sits as deep as the package
+# does in its repository, with the tsconfig files of the folders above it and nothing else of theirs.
+ROOT="$(git -C "$PROJECT" rev-parse --show-toplevel 2>/dev/null || true)"
+ABOVE="$(git -C "$PROJECT" rev-parse --show-prefix 2>/dev/null || true)"
+COPY="$SCRATCH/$ABOVE"
+mkdir -p "$COPY"
+while [[ -n "$ABOVE" ]]; do
+  ABOVE="${ABOVE%/}"; if [[ "$ABOVE" == */* ]]; then ABOVE="${ABOVE%/*}/"; else ABOVE=""; fi
+  for f in "$ROOT/$ABOVE"tsconfig*.json; do [[ -f "$f" ]] && cp "$f" "$SCRATCH/$ABOVE"; done
+done
+# tar, not rsync, which cloud containers lack. COPYFILE_DISABLE keeps macOS from adding ._ files to the copy.
+COPYFILE_DISABLE=1 tar -cf - -C "$PROJECT" --exclude node_modules --exclude .git --exclude build --exclude dist --exclude .next . | tar -xf - -C "$COPY"
+mkdir -p "$COPY/node_modules"
+for p in "$PROJECT"/node_modules/* "$PROJECT"/node_modules/.bin; do [[ -e "$p" ]] && ln -s "$p" "$COPY/node_modules/"; done
 TESTS=()
 if [[ -n "$OVERLAY" ]]; then
   OVERLAY="$(cd "$OVERLAY" && pwd)"
   while IFS= read -r f; do
-    rel="${f#"$OVERLAY"/}"; mkdir -p "$SCRATCH/$(dirname "$rel")"; cp "$f" "$SCRATCH/$rel"
+    rel="${f#"$OVERLAY"/}"; mkdir -p "$COPY/$(dirname "$rel")"; cp "$f" "$COPY/$rel"
     [[ "$rel" =~ \.(test|spec)\.[jt]sx?$ ]] && TESTS+=("$rel")
   done < <(find "$OVERLAY/src" -type f ! -name '*excerpt*')
 fi
-cd "$SCRATCH"
+cd "$COPY"
 script() { node -e "const s=require('./package.json').scripts||{};const k=process.argv.slice(1).find(n=>s[n]);if(k)console.log(k)" "$@"; }
 TC_SCRIPT="$(script type-check typecheck tsc check-types || true)"
 echo "== type-check"
