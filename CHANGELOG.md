@@ -36,6 +36,7 @@
 - Renamed from devflow to Pothos: commands are `/pothos:<skill>`, the home folder is `~/.config/pothos` (`POTHOS_HOME`), the contract's default workflow value is `pothos`, and the unattended runner is `pothos-run.py`.
 - Every step of the cycle starts from plain language: `vendor.json` can mark a vendored skill `model_invocable` and append `triggers` to its description, re-applied on every update.
 - Coding standards are read before writing code, not only in review; UI work loads `component-design` first; the contract's new `build.skills` lists repository skills to load before writing code.
+- `deps.py plan` and `summary` print what the next steps need: under each candidate the names this repository imports from it, the tests to run first and the contract's gates, and one install command per workspace with every remaining candidate at its target. The skill sent the model to `deps.py impact` for the imported names, which it did not return.
 - Repositories with `workflow: repo` still get the owner's personal standards, below the repository's own, and only the skills that compete with their workflow are off limits.
 - `onboard` asks which screenshots each app supports (`run.screenshots`: web, iOS simulator or none) and maps monorepo apps to `run.apps`; `evidence.py plan` reads both, so evidence never retries screenshots an app cannot take.
 - `verify` runs slow checks detached (exit 4, `verify wait`); `pothos-run.py` resumes headless sessions until they write `report.md`.
