@@ -242,16 +242,16 @@ class SessionContextTest(unittest.TestCase):
         self.assertIn("The contract's `verify.fast` (`pnpm run type-check`) is stale", text)
         self.assertNotIn("picked `", text)  # the eval counts the session's own line, so the template carries no backticks
 
-    def test_without_a_fast_command_the_fallback_is_listed_per_package(self):
+    def test_without_a_fast_command_the_fallback_is_one_command(self):
         self.repo_file("package.json", {"name": "shop", "workspaces": ["apps/*"], "scripts": {"validate": "turbo validate"}})
-        self.repo_file("apps/api/package.json", {"name": "api", "scripts": {"lint": "eslint .", "test:unit": "jest", "type-check": "tsc"}})
+        self.repo_file("apps/api/package.json", {"name": "api", "scripts": {"lint": "true", "test:unit": "jest", "type-check": "tsc"}})
         self.write({"version": 1, "verify": {"full": "npm run validate"}})
         text = self.ctx()
-        self.assertIn("**Fast check: fallback**", text)
-        self.assertIn("- `apps/api`: `npm run lint --workspace apps/api -- <files>`; "
-                      "`npm run test:unit --workspace apps/api -- --findRelatedTests <files>` (jest); "
-                      "`npm run type-check --workspace apps/api`", text)
+        self.assertIn("because there is no root `check:fast` script and no `verify.fast`", text)
         self.assertIn("a root `check:fast` script would replace it", text)
+        command = text.split("**Fast check: `")[1].split("`**")[0]
+        shown = subprocess.run(command, shell=True, cwd=self.repo, capture_output=True, text=True, env={**os.environ, **self.env})
+        self.assertEqual((shown.returncode, shown.stdout[:16]), (0, "nothing to check"), shown.stdout + shown.stderr)
 
     def test_with_nothing_to_run_the_gate_guards_each_commit(self):
         self.write({"version": 1, "verify": {"full": "make check"}})

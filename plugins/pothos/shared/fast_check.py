@@ -1,23 +1,33 @@
 #!/usr/bin/env python3
-"""Pick the repository's fast check: the command a session runs after every coherent edit.
+"""Pick the repository's fast check, the command a session runs after every coherent edit, and run it.
 
-The command lives in the repository; this script only finds it, in this order:
+The command lives in the repository; this script finds it, in this order:
   1. a `check:fast` script in the root package.json (run with the repository's package manager);
   2. the contract's `verify.fast`;
   3. a fallback per package: its lint on the changed files, its unit tests (`--findRelatedTests` when the
      runner is jest) and its type-check, all three even after one fails.
 A command the repository's CLAUDE.md names wins over all of these; the session reads CLAUDE.md itself.
 
-Usage: fast_check.py [DIR]   prints the pick as JSON. The SessionStart hook turns it into context.
+Usage:
+  fast_check.py [DIR]       print the pick as JSON; the SessionStart hook turns it into context
+  fast_check.py run [DIR]   run the pick. The fallback runs for each package that holds a changed code file: changed
+                            since the last commit or, on a clean tree, since the base branch. One line per step that
+                            passed, the end of the output of each that failed.
+
+Exit codes of run: 0 green (or no code file changed), 1 red, 3 the repository has nothing to run.
 Standard library only.
 """
 import json
 import os
+import shlex
+import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import contract  # noqa: E402
+import ui_check  # noqa: E402
 
 LOCKFILES = [("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lock", "bun"), ("bun.lockb", "bun"),
              ("package-lock.json", "npm")]
@@ -26,6 +36,8 @@ FAST_SCRIPT = "check:fast"
 LINT = ("lint", "lint:check", "eslint")
 UNIT = ("test:unit", "test")
 TYPECHECK = ("type-check", "typecheck", "types:check", "check-types", "tsc")
+CODE = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte")
+TAIL_LINES = 60
 
 
 def read_json(path):
@@ -136,40 +148,97 @@ def discover(root, data):
     return {"command": None, "source": "fallback" if steps else "none", "why": None, "drift": None, "fallback": steps}
 
 
-def step_line(paths, step):
-    """One line for every package that shares this step's script names: the command is shown for the first."""
-    parts = []
-    if step["lint"]:
-        parts.append(f"`{step['lint']} -- <files>`")
-    if step["unit"]:
-        parts.append(f"`{step['unit']} -- --findRelatedTests <files>` (jest)" if step["jest"]
-                     else f"`{step['unit']}` (not jest: the package's unit suite)")
-    if step["typecheck"]:
-        parts.append(f"`{step['typecheck']}`")
-    where = ", ".join(f"`{p}`" for p in paths)
-    alike = f" (shown for `{paths[0]}`)" if len(paths) > 1 else ""
-    return f"- {where}{alike}: " + "; ".join(parts)
+def changed_files(root, data):
+    """(what they changed since, the repository-relative code files changed, deleted ones included): since the last commit
+    or, when nothing is uncommitted, since the base branch."""
+    listed = lambda args: [f for f in (ui_check.git([*args, "-z"], root) or "").split("\0") if f.endswith(CODE)]
+    files = listed(["diff", "--name-only", "HEAD"]) + listed(["ls-files", "--others", "--exclude-standard"])
+    if files:
+        return "the last commit", sorted(set(files))
+    base = ui_check.base_ref(root, data, None)
+    return "the base branch", listed(["diff", "--name-only", base, "HEAD"]) if base else []
 
 
-def fallback_lines(steps):
-    """The fallback as context: one line per shape of package, run for each package that holds a changed code file."""
-    shape = lambda s: (tuple(s.get("scripts") or (s["lint"], s["unit"], s["typecheck"])), s["jest"])
-    groups = []
-    for step in steps:
-        for paths, first in groups:
-            if shape(first) == shape(step):
-                paths.append(step["path"])
-                break
-        else:
-            groups.append(([step["path"]], step))
-    return (["Per package with a changed code file, all of these even after one fails:"]
-            + [step_line(paths, first) for paths, first in groups])
+def files_by_package(steps, files):
+    """{package path: its files}: each file goes to the deepest package that holds it, with its path inside that package,
+    which is the folder a workspace script runs in."""
+    owned = {}
+    paths = sorted((s["path"] for s in steps), key=lambda p: (p == ".", -len(p)))  # the root last
+    for file in files:
+        package = next((p for p in paths if p == "." or file.startswith(p + "/")), None)
+        if package:
+            owned.setdefault(package, []).append(os.path.relpath(file, package))
+    return owned
+
+
+def with_arguments(command, args):
+    """The script with arguments. npm needs `--` before them; pnpm, yarn 2 and bun would hand that `--` to the script,
+    where jest reads the flags after it as test names."""
+    return command + (" -- " if command.startswith("npm ") else " ") + shlex.join(args)
+
+
+def step_commands(root, step, files):
+    """[(script, command)] of one package for its changed files. Deleted files have nothing to lint and no related tests."""
+    existing = [f for f in files if os.path.exists(os.path.join(root, step["path"], f))]
+    lint, unit, typecheck = step["scripts"]
+    commands = []
+    if lint and existing:
+        commands.append((lint, with_arguments(step["lint"], existing)))
+    if unit and step["jest"] and existing:
+        commands.append((unit, with_arguments(step["unit"], ["--findRelatedTests", *existing, "--passWithNoTests"])))
+    elif unit:
+        commands.append((unit, step["unit"]))
+    if typecheck:
+        commands.append((typecheck, step["typecheck"]))
+    return commands
+
+
+def run_step(root, label, command):
+    """Run one command from the repository's root and report it: a line when it passes, the end of its output when not."""
+    started = time.monotonic()
+    out = subprocess.run(command, shell=True, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, errors="replace")
+    took = f"{time.monotonic() - started:.1f}s"
+    if out.returncode == 0:
+        nothing = " (no test covers these files)" if "No tests found" in out.stdout else ""
+        print(f"{label}: passed in {took}{nothing}", flush=True)
+        return True
+    tail = out.stdout.rstrip().splitlines()[-TAIL_LINES:]
+    print("\n".join([f"{label}: FAILED in {took} (exit {out.returncode}): {command}", *("  " + line for line in tail)]), flush=True)
+    return False
+
+
+def run(root, data):
+    pick = discover(root, data)
+    if pick["command"]:
+        return 0 if run_step(root, "fast check", pick["command"]) else 1
+    if not pick["fallback"]:
+        print("nothing to run: no `check:fast`, no `verify.fast`, no lint, unit test or type-check script")
+        return 3
+    since, files = changed_files(root, data)
+    owned = files_by_package(pick["fallback"], files)
+    if not owned:
+        print(f"nothing to check: no code file of a package with checks changed since {since}")
+        return 0
+    print(f"changed since {since}: " + ", ".join(f"{len(own)} in {package}" for package, own in owned.items()), flush=True)
+    red = []
+    for step in pick["fallback"]:
+        for script, command in step_commands(root, step, owned[step["path"]]) if step["path"] in owned else []:
+            label = f"{step['path']} {script}"
+            if not run_step(root, label, command):
+                red.append(label)
+    print("fast check: " + (f"red ({', '.join(red)})" if red else "green"))
+    return 1 if red else 0
 
 
 def main(argv):
-    root = contract.repo_root(argv[0] if argv else os.getcwd())
+    running = argv[:1] == ["run"]
+    folder = argv[1:] if running else argv
+    root = contract.repo_root(folder[0] if folder else os.getcwd())
     path = contract.locate(root)
     data = contract.load(path) if path else {}
+    if running:
+        return run(root, data)
     print(json.dumps(discover(root, data), indent=2))
     return 0
 
