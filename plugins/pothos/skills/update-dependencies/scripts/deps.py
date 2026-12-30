@@ -154,6 +154,11 @@ def _bounds(comparator):
     return None, None
 
 
+def comparators(alternative):
+    """One side of a `||` split in its comparators. npm allows a space after the operator (`>= 16.8.0`)."""
+    return re.sub(r"(\^|~|>=|<=|>|<|=)\s+", r"\1", alternative).split()
+
+
 def satisfies(version, range_text):
     """Does a version satisfy an npm range? Covers ^, ~, x, *, comparators, hyphen ranges and ||.
     Prereleases satisfy only an exact comparator that names them."""
@@ -167,12 +172,11 @@ def satisfies(version, range_text):
         if hyphen:
             lows, highs = [_bounds(">=" + hyphen.group(1))[0]], [_bounds("<=" + hyphen.group(2))[1]]
         else:
-            comparators = alternative.split()
             if alternative.strip() in ("", "*"):
                 return True
             if parsed[3] and alternative.lstrip("=") == version:
                 return True
-            pairs = [_bounds(c) for c in comparators]
+            pairs = [_bounds(c) for c in comparators(alternative)]
             lows, highs = [p[0] for p in pairs], [p[1] for p in pairs]
         if parsed[3]:
             continue
@@ -180,6 +184,23 @@ def satisfies(version, range_text):
         if ok:
             return True
     return False
+
+
+def affected(version, range_text):
+    """Does an advisory's range cover an installed version? A prerelease counts by its place in the order, the way npm
+    audit counts it (15.0.0-canary.5 is below 15.2.3), where satisfies leaves every prerelease out of a range."""
+    if not is_prerelease(version):
+        return satisfies(version, range_text)
+
+    def holds(comparator):
+        op, bound = re.match(r"^(>=|<=|>|<|=)?(.*)$", comparator).groups()
+        if parse(bound):
+            order = compare(version, bound)
+            return {">=": order >= 0, "<=": order <= 0, ">": order > 0, "<": order < 0}.get(op, order == 0)
+        low, high = _bounds(comparator)
+        return (not low or parse(version)[:3] >= low) and (not high or parse(version)[:3] < high)
+
+    return any(all(holds(c) for c in comparators(alternative)) for alternative in range_text.split("||"))
 
 
 # ---------- repository ----------
@@ -559,7 +580,7 @@ def classify(entry, reg, audit, today, settings):
     installed = entry["installed"]
     out["line"], out["line_facts"] = line_status(installed, reg, today, settings["dead_line_months"] * 30)
     vulnerable = audit.get(entry["name"]) if audit else None
-    if vulnerable and vulnerable["advisories"] and any(satisfies(installed, a["range"] or vulnerable["range"] or "") for a in vulnerable["advisories"]):
+    if vulnerable and vulnerable["advisories"] and any(affected(installed, a["range"] or vulnerable["range"] or "") for a in vulnerable["advisories"]):
         ranges = [a["range"] or vulnerable["range"] for a in vulnerable["advisories"]]
         out["driver"] = "security"
         out["evidence"] = {"advisories": vulnerable["advisories"], "severity": vulnerable["severity"],

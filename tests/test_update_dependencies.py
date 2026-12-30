@@ -119,6 +119,21 @@ class SemverTest(unittest.TestCase):
         self.assertTrue(deps.satisfies("9.9.9", "*"))
         self.assertFalse(deps.satisfies("2.0.0-rc.1", "^2.0.0"))
 
+    def test_a_space_after_the_operator_is_part_of_the_comparator(self):
+        self.assertTrue(deps.satisfies("19.1.0", ">= 16.8.0"))
+        self.assertTrue(deps.satisfies("19.1.0", ">= 16.8 || 18.0.0"))
+        self.assertFalse(deps.satisfies("16.7.0", ">= 16.8.0"))
+        self.assertTrue(deps.satisfies("3.22.3", ">= 3.1.0 < 4"))
+        self.assertFalse(deps.satisfies("4.0.0", ">= 3.1.0 < 4"))
+
+    def test_an_advisory_covers_a_prerelease_by_its_place_in_the_order(self):
+        self.assertTrue(deps.affected("15.0.0-canary.5", ">=15.0.0-canary.0 <15.2.3"))
+        self.assertTrue(deps.affected("15.0.0-canary.5", ">= 13.0 < 15.2.3"))
+        self.assertFalse(deps.affected("15.0.0-canary.5", ">=15.0.0 <15.2.3"), "it comes before 15.0.0")
+        self.assertFalse(deps.affected("15.2.3-canary.1", "<14.2.25 || >=15.0.0 <15.2.3-canary.0"))
+        self.assertTrue(deps.affected("4.17.20", "<4.17.21"))
+        self.assertFalse(deps.affected("4.17.21", "<4.17.21"))
+
 
 class ClassifyTest(unittest.TestCase):
     """Pure functions, no processes."""
@@ -189,6 +204,13 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(out["driver"], "eol")
         out = deps.classify({"name": "eslint", "installed": "9.0.0", "runtime": False}, self.reg("eslint"), {}, TODAY, deps.DEFAULTS)
         self.assertEqual((out["driver"], out["target"]), ("drift-safe", "10.0.0"))
+
+    def test_an_installed_prerelease_keeps_its_security_driver(self):
+        reg = {"versions": {"15.0.0-canary.5": "2026-06-01T00:00:00Z", "15.0.0": "2026-06-20T00:00:00Z", "15.2.3": "2026-07-01T00:00:00Z"}}
+        audit = {"next": {"severity": "critical", "range": None, "direct": True, "fix": True,
+                          "advisories": [{"id": "GHSA-n", "severity": "critical", "title": "t", "range": ">=15.0.0-canary.0 <15.2.3"}]}}
+        out = deps.classify({"name": "next", "installed": "15.0.0-canary.5", "runtime": True}, reg, audit, TODAY, deps.DEFAULTS)
+        self.assertEqual((out["driver"], out["target"]), ("security", "15.2.3"))
 
     def test_a_hold_blocks_only_what_the_peer_range_cannot_keep(self):
         holds = [{"package": "react", "major": 18, "until": "2027-01-01", "why": "router first"}]
