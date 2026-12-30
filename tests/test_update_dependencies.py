@@ -455,6 +455,38 @@ class RepoTest(unittest.TestCase):
         self.assertFalse(entries["eslint"]["runtime"])
         self.assertEqual(deps.package_manager(self.repo), "pnpm")
 
+    def test_every_way_to_write_the_pnpm_workspace_list_finds_the_packages(self):
+        for rel in ("apps/web", "apps/web/plugins/map", "apps/web/node_modules/zod", "apps/web/test/fixture", "tools"):
+            self.write(f"{rel}/package.json", "{}")
+        one_level, nested = [".", "apps/web"], [".", "apps/web", "apps/web/plugins/map", "apps/web/test/fixture"]
+        for text, expected in (('packages:\n  - "apps/*"\n', one_level),
+                               ('packages:\n- "apps/*"\ncatalog:\n  zod: 3.0.0\n', one_level),
+                               ("packages:\n  # the apps\n  - 'apps/*' # one folder each\n", one_level),
+                               ('packages: ["apps/*", tools]\n', [".", "apps/web", "tools"]),
+                               ("packages:\n  - apps/**\n", nested),
+                               ("packages:\n  - apps/*\n  - apps/**\n  - '!**/test/**'\nonlyBuiltDependencies:\n  - tools\n", nested[:-1])):
+            self.write("pnpm-workspace.yaml", text)
+            self.assertEqual(deps.workspace_dirs(self.repo, {}), expected, text)
+        os.remove(os.path.join(self.repo, "pnpm-workspace.yaml"))
+        self.assertEqual(deps.workspace_dirs(self.repo, {"workspaces": ["./apps/*"]}), one_level)
+
+    def test_a_vulnerable_copy_in_one_workspace_is_not_hidden_by_an_updated_one(self):
+        self.json(os.path.join(self.repo, "package.json"), {"name": "mono", "workspaces": ["apps/*"]})
+        self.json(os.path.join(self.repo, "package-lock.json"), {"lockfileVersion": 3, "packages": {"": {}}})
+        def install(app, version):
+            self.json(os.path.join(self.repo, "apps", app, "package.json"), {"name": app, "dependencies": {"lodash": version}})
+            self.json(os.path.join(self.repo, "apps", app, "node_modules", "lodash", "package.json"), {"version": version})
+        install("api", "4.17.21")
+        install("web", "4.17.20")
+        result, record = self.plan()
+        self.assertIn("lodash: candidate, security (runtime) line current 4.17.20 -> 4.17.21", result.stdout)
+        self.assertEqual(record["entries"]["lodash"]["installed_at"], "apps/web/node_modules/lodash")
+        self.assertEqual([d["installed"] for d in record["entries"]["lodash"]["declared"]], ["4.17.21", "4.17.20"])
+        # The covered copy decides, not the lowest one: 3.10.1 is outside this advisory.
+        install("api", "3.10.1")
+        self.json(os.path.join(self.fake, "audit.json"), json.loads(json.dumps(AUDIT).replace("<4.17.21", ">=4.0.0 <4.17.21")))
+        self.assertEqual(self.plan()[1]["entries"]["lodash"]["installed"], "4.17.20")
+
     def test_pnpm_audit_format_is_read_too(self):
         self.write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
         os.remove(os.path.join(self.repo, "package-lock.json"))
