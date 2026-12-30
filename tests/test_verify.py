@@ -131,14 +131,65 @@ class VerifyTest(unittest.TestCase):
         self.assertEqual(check.returncode, 1)
         self.assertIn("no full receipt", check.stdout)
 
+    def test_a_dirty_tree_stops_the_gate_before_it_runs(self):
+        self.contract({"verify": {"full": "touch ran"}})
+        self.add_file("notes.txt")
+        for level in ("full", "all"):
+            result = self.run_script("run", level)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn("Commit first", result.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "ran")))
+        self.assertIn("no full receipt", self.run_script("check").stdout)
+
     def test_dirty_tree_run_does_not_count(self):
         self.contract({"verify": {"full": "true"}})
         with open(os.path.join(self.repo, "first.txt"), "w") as fh:
             fh.write("changed")
-        result = self.run_script("run", "full")
+        result = self.run_script("run", "full", "--dirty")
         self.assertIn("does not count", result.stdout)
         self.git("checkout", "--", "first.txt")
         self.assertIn("ran on a dirty tree", self.run_script("check").stdout)
+        self.assertNotIn("not run again", self.run_script("run", "full").stdout)
+
+    def runs(self):
+        """How many times the contract's command ran: it adds a line to a file outside the repository."""
+        try:
+            with open(os.path.join(self.tmp.name, "runs")) as fh:
+                return len(fh.read().split())
+        except FileNotFoundError:
+            return 0
+
+    def test_a_commit_that_passed_is_not_run_again_unless_asked(self):
+        self.contract({"verify": {"full": f"echo x >> {self.tmp.name}/runs"}})
+        self.run_script("run", "all")
+        again = self.run_script("run", "all")
+        self.assertEqual((again.returncode, self.runs()), (0, 1), again.stdout)
+        self.assertIn("full: already passed on", again.stdout)
+        self.run_script("run", "all", "--again")
+        self.assertEqual(self.runs(), 2)
+
+    def test_a_new_commit_a_failure_or_another_command_runs_again(self):
+        self.contract({"verify": {"full": f"echo x >> {self.tmp.name}/runs; false"}})
+        self.run_script("run", "full")
+        self.run_script("run", "full")
+        self.assertEqual(self.runs(), 2)
+        self.contract({"verify": {"full": f"echo x >> {self.tmp.name}/runs"}})
+        self.run_script("run", "full")
+        self.assertEqual(self.runs(), 3)
+        self.commit("second")
+        fresh = self.run_script("run", "full")
+        self.assertEqual(self.runs(), 4)
+        self.assertRegex(fresh.stdout, r"last passing run: full \d+s")
+
+    def test_end_to_end_in_another_environment_runs_again(self):
+        run = f"echo x >> {self.tmp.name}/runs"
+        self.contract({"verify": {"full": "true"}, "run": {"environments": [
+            {"name": "dev", "dev": "a", "e2e": run}, {"name": "demo", "dev": "b", "e2e": run}]}})
+        self.run_script("run", "all", "--env", "dev")
+        self.run_script("run", "all", "--env", "dev")
+        self.assertEqual(self.runs(), 1)
+        self.run_script("run", "all", "--env", "demo")
+        self.assertEqual(self.runs(), 2)
 
     def test_local_tracker_folder_does_not_make_the_tree_dirty(self):
         self.contract({"verify": {"full": "true"}, "tracker": {"kind": "local", "path": ".scratch"}})

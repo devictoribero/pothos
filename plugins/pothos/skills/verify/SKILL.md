@@ -26,13 +26,13 @@ After `full`, the UI check runs on the lines the branch adds, when the contract'
 
 ## Steps
 
-1. **Commit first.** A run on uncommitted changes is recorded, but it never counts as a pass. The local tracker folder (`.scratch/` by default) is ignored, because tickets change while code is verified.
+1. **Commit first.** With uncommitted changes `full`, `e2e` and `all` do not start, because the receipt would not count. The local tracker folder (`.scratch/` by default) is ignored, since tickets change while code is verified.
 2. **Pick the environment.** If the session context lists backend environments and end-to-end runs per environment, ask the user which one to use. Ask once per feature, never pick one yourself, and pass it with `--env NAME`.
 3. **Run.**
    ```bash
    python3 "${CLAUDE_SKILL_DIR}/scripts/verify.py" run all [--env NAME]
    ```
-   This runs `full` and then `e2e` when configured. `run fast` records a receipt for the contract's fast command; while iterating, run the fast check the session context names directly instead.
+   This runs `full` and then `e2e` when configured. A commit that already passed returns at once with its receipt, so running it when in doubt costs nothing; `--again` repeats a run whose result depends on something outside the commit. `run fast` records a receipt for the contract's fast command; while iterating, run the fast check the session context names directly instead.
 
    Run it in the foreground, never as a background command: a background command dies when your turn or your subagent ends, and nobody gets notified. The checks run in a detached process, and `run` returns within about nine minutes. Exit `4` means they are still going: run `verify.py wait` (also in the foreground) until it returns another code. Never start a second run for the same commit; `run` attaches to the one in progress anyway.
 4. **On failure**, read the tail the script prints, then open the log it names if you need more. Fix the cause, commit, and run again. Never weaken, skip or delete a check to get a pass. If the failure is unrelated to the change and also fails on the base branch, say so with evidence (the base commit's receipt) and stop. Do not paper over it.
