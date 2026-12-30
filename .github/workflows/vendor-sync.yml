@@ -33,9 +33,7 @@ jobs:
         run: python3 scripts/vendor_sync.py update
       - name: Script tests and skill lint
         if: steps.check.outputs.status == '10'
-        run: |
-          python3 -m unittest discover -s tests
-          python3 scripts/lint_skills.py
+        run: python3 scripts/check.py
       - name: Open pull request
         if: steps.check.outputs.status == '10'
         uses: peter-evans/create-pull-request@v6
