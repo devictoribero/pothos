@@ -15,21 +15,21 @@ The contract is private by default. It lives under `~/.config/pothos/contracts/`
 ## Rules
 
 - Never create, edit or delete a file inside the repository. Not AGENTS.md, not CLAUDE.md, not `.agents/`. `git status` must be unchanged when you finish. The one exception is `.pothos/contract.json`, and only under **A committed contract**.
-- Never invent a command. Every command in the contract must come from the detection report: a declared script, or scripts chained with `&&`. If a role has no candidate, leave the field out and report it as a gap.
-- Ask only when the detection report leaves a real choice, such as two dev scripts or no obvious verify command. When nobody can answer, apply the rules in `references/mapping.md`, and list each assumption in the report.
+- Never invent a command. Every command in the contract must come from the draft or the detection report: a declared script, or scripts chained with `&&`. If a role has no candidate, leave the field out and report it as a gap.
+- Ask only what `open` leaves as a real choice, such as two icon packages or no obvious verify command. When nobody can answer, apply the rules in `references/mapping.md`, and list each assumption in the report.
 
 If the user says the repository follows its own workflow, skip the steps: save `{"version": 1, "workflow": "repo"}` with `contract.py write` and say that Pothos will stand aside in this repo.
 
 ## Steps
 
-1. **Detect.** Run the detection script from the repository root and read its JSON:
+1. **Draft.** Run the draft script from the repository root and read its JSON:
    ```bash
-   python3 "${CLAUDE_SKILL_DIR}/scripts/detect.py" .
+   python3 "${CLAUDE_SKILL_DIR}/scripts/draft.py" .
    ```
-   If `existing_contract` is set, or the argument is `audit`, follow **Audit mode** instead.
-2. **Read context.** Skim AGENTS.md or CLAUDE.md, any `docs/agents/*.md` files, and the CI files the report lists. They settle what the word hits in `tracker_hints` cannot, such as "we do not use Jira".
-3. **Draft.** Map the report to contract fields with `references/mapping.md`. Start from `${CLAUDE_PLUGIN_ROOT}/templates/contract.json` and drop every field you cannot fill.
-4. **Confirm.** Show the draft and its assumptions in one message, and ask about the open choices only. Always ask which screenshots each app supports (`run.screenshots`, and per app in a monorepo): evidence relies on it to avoid trying what cannot work. In a repository with UI, show the `ui` section and ask about any folder or icon set the mapping left open. Skip this step when the user asked for no questions or nobody is available.
+   `contract` holds every field the repository settles by itself, `assumptions` the choices the script made, `open` what it could not settle, `gaps` the start of the readiness report. If `existing_contract` is set, or the argument is `audit`, follow **Audit mode** instead, which reads the whole detection report (`scripts/detect.py`).
+2. **Read context.** Skim AGENTS.md or CLAUDE.md, any `docs/agents/*.md` files, and the CI files. They settle what no script can, such as "we do not use Jira", and they win over the draft.
+3. **Settle the rest.** Go through `open`. Each entry has the question, a proposal when there is one, and the section of the mapping with its rule: `draft.py --rules tracker ui` prints those sections alone. Then add the fields only a reader can find, when this repository has something for them: `run.login`, `review`, `build`, and the `ui.screens`, `ui.locales` and `run.capture` of an app with screens. `deps`, `demo`, `pr.evidence`, `pr.auto_merge` and `pr.risk` only when the user asks for what they enable. `${CLAUDE_PLUGIN_ROOT}/templates/contract.json` has the shape of every field.
+4. **Confirm.** Show the draft and its assumptions in one message, and ask about the open choices only. Always ask which screenshots each app supports (`run.screenshots`, and per app in a monorepo): evidence relies on it to avoid trying what cannot work. In a repository with UI, show the `ui` section too. Skip this step when the user asked for no questions or nobody is available.
 5. **Save.** Pipe the draft to the contract script, which validates it strictly and saves it only if it is valid:
    ```bash
    python3 "${CLAUDE_PLUGIN_ROOT}/shared/contract.py" write <<'JSON'
@@ -38,7 +38,7 @@ If the user says the repository follows its own workflow, skip the steps: save `
    ```
    Fix and re-run until it prints `ok: saved`.
 6. **Smoke-run.** Run `verify.fast`, or `verify.full` when there is no fast command, once. Record whether it passed, failed on code, or could not start because of the environment, such as a missing tool or credentials. Do not try to fix a failure.
-7. **Report.** Print the readiness report from `references/report.md`.
+7. **Report.** Print the readiness report from `references/report.md`, starting from the draft's `assumptions` and `gaps`; drop a gap you closed on the way.
 
 ## A committed contract
 
