@@ -194,6 +194,57 @@ class EvaluateTest(unittest.TestCase):
         self.assertIn("GitHub's branch rules block the merge (a required review or check)", reasons)
 
 
+class NextStepTest(unittest.TestCase):
+    def step(self, contract=CONTRACT, receipt_ok=False, checks_expected=False, problem=None, **changes):
+        data = pr(**changes)
+        verdict, _, reasons = merge_gate.evaluate(data, contract, receipt_ok, checks_expected, problem)
+        return merge_gate.next_step(data, contract, verdict, reasons, receipt_ok, checks_expected, problem)
+
+    def test_ready_closed_and_draft(self):
+        self.assertEqual(self.step(), "merge it: merge_gate.py merge 7")
+        self.assertIn("is merged", self.step(state="MERGED"))
+        self.assertIn("implement-spec", self.step(isDraft=True, unresolvedThreads=1))
+
+    def test_people_come_before_checks_and_checks_before_the_branch(self):
+        red = {"statusCheckRollup": [{**run("test", "COMPLETED", "FAILURE"),
+                                      "detailsUrl": "https://github.com/acme/shop/actions/runs/123/job/9"}],
+               "mergeStateStatus": "BEHIND"}
+        ana = [{"author": {"login": "ana"}, "state": "CHANGES_REQUESTED"}]
+        self.assertIn("answer 2 review thread(s)", self.step(unresolvedThreads=2, latestReviews=ana, **red))
+        self.assertIn("report that ana must approve or dismiss it", self.step(latestReviews=ana, **red))
+        self.assertEqual(self.step(**red), "fix the failed check 'test': gh run view 123 --log-failed")
+        self.assertEqual(self.step(mergeStateStatus="BEHIND"), "merge main into the branch, run verify and push")
+
+    def test_a_thread_waiting_for_its_author_asks_nothing_of_the_agent(self):
+        self.assertIn("wait for their author", self.step(unresolvedThreads=1, answeredThreads=1))
+        self.assertIn("answer 1 review", self.step(unresolvedThreads=2, answeredThreads=1))
+
+    def test_a_check_github_actions_did_not_run_gives_its_page(self):
+        status = {"__typename": "StatusContext", "context": "ci/circle", "state": "FAILURE", "targetUrl": "https://ci.example/9"}
+        self.assertEqual(self.step(statusCheckRollup=[status]), "fix the failed check 'ci/circle': https://ci.example/9")
+
+    def test_the_branch_follows_the_contract_method(self):
+        rebase = {"pr": {"base": "main", "auto_merge": {"label": "auto-merge", "method": "rebase"}}}
+        self.assertIn("rebase the branch onto main", self.step(rebase, mergeStateStatus="BEHIND"))
+
+    def test_a_fork_is_never_pushed(self):
+        self.assertIn("do not push", self.step(isCrossRepository=True, mergeStateStatus="BEHIND"))
+
+    def test_what_only_a_person_can_do_is_reported(self):
+        self.assertIn("conflict with main", self.step(mergeable="CONFLICTING", mergeStateStatus="DIRTY"))
+        self.assertIn("no trusted policy", self.step(problem="no trusted policy"))
+        self.assertIn("branch rules", self.step(mergeStateStatus="BLOCKED"))
+        self.assertIn("/pothos:tend 7 merge", self.step(labels=[]))
+        self.assertNotIn("/pothos:tend", self.step({"pr": {"base": "main"}}))
+
+    def test_missing_receipts_and_checks(self):
+        self.assertIn("run verify on " + SHA[:12], self.step(baseRefName="feature/x"))
+        self.assertIn("run verify on the head commit", self.step(statusCheckRollup=[]))
+        self.assertIn("not reported yet", self.step(statusCheckRollup=[], checks_expected=True))
+        self.assertIn("checks are running", self.step(statusCheckRollup=[run("test", "IN_PROGRESS")]))
+        self.assertIn("still computing", self.step(mergeable="UNKNOWN"))
+
+
 class MergeGateCliTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -253,6 +304,19 @@ class MergeGateCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("verdict: ready", result.stdout)
         self.assertNotIn("pr merge", self.calls())
+
+    def test_status_ends_with_the_next_step_and_reads_who_answered_a_thread(self):
+        self.contract(CONTRACT)
+        self.pull_request()
+        reply = "> [!NOTE]\n> \U0001f916 **Claude responding on behalf of @vic**\n\nFixed in abc."
+        for login, body, step in (("vic", reply, "wait for their author"), ("vic", "Please rename it", "answer 1 review"),
+                                  ("ana", reply, "answer 1 review")):
+            self.answer("threads.json", {"data": {"viewer": {"login": "vic"}, "repository": {"pullRequest": {"reviewThreads": {
+                "nodes": [{"isResolved": False, "last": {"nodes": [{"author": {"login": login}, "body": body}]}}]}}}}})
+            result = self.gate("status", "7")
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertTrue(result.stdout.splitlines()[-1].startswith("next: "), result.stdout)
+            self.assertIn(step, result.stdout.splitlines()[-1])
 
     def test_merge_pins_the_head_commit_and_deletes_the_branch(self):
         self.contract(CONTRACT)
