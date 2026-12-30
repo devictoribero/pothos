@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -65,6 +66,61 @@ class EvidenceTest(unittest.TestCase):
         pid = result.stdout.split("pid=")[1].split()[0]
         self.assertEqual(self.run_script("serve").stdout.split()[0], "already-running")
         self.assertEqual(self.run_script("stop", pid).returncode, 0)
+
+    def test_serve_refuses_the_server_of_another_checkout_until_it_is_stopped(self):
+        self.commit("README.md")
+        base = os.path.join(self.tmp.name, "base")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "--detach", base], check=True)
+        port = free_port()
+        server = f"{sys.executable} -m http.server {port} --bind 127.0.0.1"
+        self.contract({"run": {"dev": server, "url": f"http://127.0.0.1:{port}/",
+                               "environments": [{"name": "prod", "dev": f"BACKEND=prod {server}"}]}})
+        pid = self.run_script("serve").stdout.split("pid=")[1].split()[0]
+        other = subprocess.run([sys.executable, SCRIPT, "serve"], cwd=base, env=self.env, capture_output=True, text=True)
+        for refused in (other, self.run_script("serve", "--env", "prod")):
+            self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            self.assertIn(f"evidence.py stop {pid}", refused.stderr)
+        self.assertEqual(self.run_script("stop", pid).returncode, 0)
+        again = subprocess.run([sys.executable, SCRIPT, "serve"], cwd=base, env=self.env, capture_output=True, text=True)
+        self.assertTrue(again.stdout.startswith("pid="), again.stderr)
+        self.run_script("stop", again.stdout.split("pid=")[1].split()[0])
+
+    def test_serve_says_when_it_did_not_start_the_server(self):
+        port = free_port()
+        server = subprocess.Popen([sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1"],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.kill)
+        self.contract({"run": {"dev": "exit 1", "url": f"http://127.0.0.1:{port}/"}})
+        for _ in range(100):
+            result = self.run_script("serve")
+            if result.returncode == 0:
+                break
+        self.assertEqual(result.stdout, f"already-running url=http://127.0.0.1:{port}/\n")
+        self.assertIn("did not start this server", result.stderr)
+
+    def test_serve_reads_the_timeout_before_it_starts_anything(self):
+        self.contract({"run": {"dev": "touch started", "url": f"http://127.0.0.1:{free_port()}/"}})
+        self.assertEqual(self.run_script("serve", "--timeout", "3m").returncode, 64)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "started")))
+
+    def test_stop_fails_when_the_server_left_the_dev_commands_processes(self):
+        port = free_port()
+        daemon = (f"import subprocess; p = subprocess.Popen(['{sys.executable}', '-m', 'http.server', '{port}', '--bind', '127.0.0.1'], "
+                  "start_new_session=True); open('daemon.pid', 'w').write(str(p.pid))")
+        self.contract({"run": {"dev": f'{sys.executable} -c "{daemon}"', "url": f"http://127.0.0.1:{port}/"}})
+        pid = self.run_script("serve").stdout.split("pid=")[1].split()[0]
+        result = self.run_script("stop", pid)
+        with open(os.path.join(self.repo, "daemon.pid")) as fh:
+            os.kill(int(fh.read()), signal.SIGKILL)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("still answers", result.stderr)
+
+    def test_a_capture_on_a_detached_head_says_so(self):
+        self.commit("README.md")
+        subprocess.run(["git", "-C", self.repo, "checkout", "-q", "--detach"], check=True)
+        self.fake_tool("adb", "printf '\\211PNG'")
+        self.assertIn("HEAD is detached", self.run_script("emu", "home").stderr)
 
     def test_serve_reports_a_dev_command_that_dies(self):
         self.contract({"run": {"dev": "echo cannot-start; exit 4", "url": f"http://127.0.0.1:{free_port()}/"}})

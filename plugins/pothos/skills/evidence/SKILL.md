@@ -31,11 +31,11 @@ Use the strongest proof the change allows, and more than one when they show diff
 
 ## Web screenshots
 
-1. Start the app: `python3 "${CLAUDE_SKILL_DIR}/scripts/evidence.py" serve [--app NAME] [--env NAME]`. It runs the contract's dev command and waits until `run.url` answers. It prints `pid=…`, or `already-running` when something already serves the URL. If the session context lists backend environments, use the one the user chose for this feature.
-2. Shoot each state: `evidence.py shot "<url>/<path>" <name> [--width 390 --height 844 for mobile web]`. Name files `before-<state>` and `after-<state>`. Take the before shots on the base branch, in a separate worktree or before your first commit.
+1. Start the app: `python3 "${CLAUDE_SKILL_DIR}/scripts/evidence.py" serve [--app NAME] [--env NAME]`. It runs the contract's dev command and waits until `run.url` answers. It prints `pid=…`, or `already-running`. It fails when the server at that URL belongs to another checkout or environment, and says how to stop it. If the session context lists backend environments, use the one the user chose for this feature.
+2. Shoot each state: `evidence.py shot "<url>/<path>" <name> [--width 390 --height 844 for mobile web]`. Name files `before-<state>` and `after-<state>`. For the before shots, `serve` in a worktree of the base branch and run `shot` from your branch's checkout, so both land in the same folder.
 3. Pages behind a login: when the contract has `run.mocked: true`, the mocked backend needs no credentials. Otherwise follow `run.login` if set. If you can't reach the page, say so and fall back to test output. Never type real credentials.
 4. Open each screenshot with the Read tool and check it shows what you claim. A blank page, an error overlay or a login wall is not evidence.
-5. Stop the server you started: `evidence.py stop <pid>`.
+5. Stop each server you started: `evidence.py stop <pid>`.
 
 ## Screens without a device, and mobile screens
 
