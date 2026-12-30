@@ -1,6 +1,6 @@
 ---
 name: update-dependencies
-description: Updates npm dependencies only when there is an evidenced reason to (a security advisory, a deprecation, a dead version line, a bug or feature the repository needs), targets the newest version that has matured, applies every candidate at once in a worktree and lets the measured diff decide the pull request's shape (one mechanical pull request for what stays green and lockfile-only, one pull request per migration, a tracker ticket for what does not reach green). Use when asked to "update <pkg>", "upgrade <pkg>", "bump <pkg>", "refresh dependencies", "update all deps" or to audit what is outdated, and with "audit" to decide and measure without publishing anything.
+description: Updates npm dependencies that have an evidenced reason to move (a security advisory, a deprecation, a dead version line, a needed bug fix or feature) to the newest matured version, and opens the pull requests. Use when asked to "update <pkg>", "upgrade <pkg>", "bump <pkg>", "refresh dependencies", "update all deps" or what is outdated; "audit" measures without publishing.
 argument-hint: "[audit] [package ...]"
 ---
 

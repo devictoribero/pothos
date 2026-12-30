@@ -1,6 +1,6 @@
 ---
 name: demo
-description: Records a narrated demo video of a feature in the running app, for the people who will use it. It writes a script of steps (what is said, what happens on screen), sets the stage (who is signed in, what data shows), has the person approve the narration, rehearses, records the app at high resolution, voices the lines, and composes the capture inside a browser window on a desktop with captions under it, all stored outside the repository. Use when asked for a "demo", a "demo video", a "product demo", "graba una demo", "haz un vídeo de", or to record an existing demo again after the screen or the wording changed. Not for proof that a change works for a reviewer: that is evidence.
+description: Records a narrated demo video of a feature in the running app, for the people who will use it, with a narration the person approves first. Use when asked for a "demo", a "demo video", a "product demo", "graba una demo", "haz un vídeo de", or to record an existing demo again after the screen or the wording changed. Not for proving to a reviewer that a change works, which is evidence.
 ---
 
 # Demo

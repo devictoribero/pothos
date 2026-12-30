@@ -1,6 +1,6 @@
 ---
 name: risk
-description: Assesses how risky a pull request is to merge, its blast radius, its complexity and the confidence that it brings no regression, for the Risk section of a pull request. Use before a pull request leaves draft, after verify, and when asked "how risky is this", "can we merge this safely" or "what's the blast radius".
+description: Assesses how risky a pull request is to merge (blast radius, complexity, confidence) for its Risk section. Use after verify and before a pull request leaves draft, and when asked "how risky is this", "can we merge this safely" or "what's the blast radius".
 ---
 
 # Risk

@@ -1,6 +1,6 @@
 ---
 name: council
-description: Contrasts a decision before it is taken. Independent advisors read the repository, reviewers check their claims anonymously, and one verdict comes out. Use for a fork with real alternatives that is costly to revert ("council this", "pressure-test this decision", "¿A o B?" with stakes). Not for what a test, a prototype or a cheap undo settles.
+description: Contrasts a decision before it is taken. Independent advisors read the repository, reviewers check their claims anonymously, one verdict comes out. Use for a fork with real alternatives that is costly to revert ("council this", "pressure-test this decision", "¿A o B?" with stakes). Not for what a test, a prototype or a cheap undo settles.
 argument-hint: "[the decision]"
 ---
 

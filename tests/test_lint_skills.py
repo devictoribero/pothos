@@ -20,12 +20,12 @@ class CheckSkillsTest(unittest.TestCase):
         lint.PLUGIN = self.original
         self.tmp.cleanup()
 
-    def plugin(self, skills, vendored=()):
+    def plugin(self, skills, vendored=(), description="x"):
         for name, lines in skills.items():
             folder = os.path.join(lint.PLUGIN, "skills", name)
             os.makedirs(folder)
             with open(os.path.join(folder, "SKILL.md"), "w") as fh:
-                fh.write(f"---\nname: {name}\ndescription: x\n---\n" + "line\n" * lines)
+                fh.write(f"---\nname: {name}\ndescription: {description}\n---\n" + "line\n" * lines)
         with open(os.path.join(lint.PLUGIN, "vendor.json"), "w") as fh:
             json.dump({"_comment": "x", **{name: {"local_path": f"skills/{name}"} for name in vendored}}, fh)
 
@@ -34,6 +34,12 @@ class CheckSkillsTest(unittest.TestCase):
         errors = lint.check_skills()
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("skills/ours/SKILL.md: 405 lines, max 300", errors[0])
+
+    def test_a_description_of_our_own_is_held_shorter_than_a_pinned_one(self):
+        self.plugin({"ours": 1, "theirs": 1}, vendored=["theirs"], description="x" * 500)
+        errors = lint.check_skills()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("skills/ours/SKILL.md: description is 500 chars, max 420", errors[0])
 
     def test_a_long_pinned_copy_passes_and_keeps_its_other_checks(self):
         self.plugin({"ours": 10, "theirs": 400}, vendored=["theirs"])

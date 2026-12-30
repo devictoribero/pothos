@@ -1,6 +1,6 @@
 ---
 name: evidence
-description: Captures proof that a change works, for the Evidence section of a pull request. It records the before and after of a test run, takes screenshots of the running app (web through a headless browser, iOS through the booted simulator, Android through the running emulator, or a mobile screen without a device through the repository's capture command) and writes an evidence.md, all stored outside the repository. Use after verify passes and before a pull request leaves draft, whenever a change touches a screen, or when asked for "evidence", "proof", "screenshots" or "show me it works".
+description: Captures proof that a change works (test runs before and after, screenshots of the web, iOS or Android app) for the Evidence section of a pull request. Use after verify passes and before a pull request leaves draft, whenever a change touches a screen, or when asked for "evidence", "proof", "screenshots" or "show me it works".
 ---
 
 # Evidence
