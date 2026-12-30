@@ -62,19 +62,15 @@ Write `evidence.md` in the folder `evidence.py dir` printed. Use this shape. It 
 - **Not shown:** <anything you could not capture and why>
 ```
 
+`evidence.py draft` prints that shape with the mechanical part done: the before and after captures paired by name in a table, the line `verify.py check` prints, and the captures that have no pair. Fill in what is in angle brackets. It names on stderr any capture older than the commit you propose: take those again.
+
 ## Images in the pull request
 
 - `pr.evidence` is `github-release`: run `evidence.py upload <files>`. It adds them to this month's `pr-evidence-YYYY-MM` prerelease, named after the pull request (or the branch before one exists), and prints markdown to embed. Nothing is ever deleted from those releases: they are the pull requests' history.
 - `pr.evidence` is any other value: run it with the screenshot paths. It uploads them and prints markdown to embed.
 - No `pr.evidence`: do not commit screenshots to the repository. Describe each one in a line, keep the files local, and tell the user where they are, so they can drag them into the pull request.
 
-Lay a before and after out side by side, one row per screen and state. Phone captures are tall, so give them a fixed width:
-
-```markdown
-| Screen · state | Before | After |
-|---|---|---|
-| Home · empty | <img src="<before url>" width="280"> | <img src="<after url>" width="280"> |
-```
+In the table `draft` printed, replace each file name with its uploaded URL. It keeps one row per screen and state, at a fixed width because phone captures are tall.
 
 ## Rules
 
