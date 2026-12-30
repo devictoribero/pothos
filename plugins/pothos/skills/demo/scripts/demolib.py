@@ -630,11 +630,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 def filter_graph(crop):
     x, y, width, height = CONTENT
+    # Each still is decoded once and its frame repeated; `-loop 1` on the input would decode the PNG again per frame.
+    still = "loop=loop=-1:size=1:start=0,setpts=N/30/TB"
     cut = f"crop={crop['w']}:{crop['h']}:{crop['x']}:{crop['y']}," if crop else ""
     return (f"[0:v]{cut}scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:white,fps=30,format=rgba[cap];"
-            f"[2:v]format=gray,scale={width}:{height}[m];[cap][m]alphamerge[capm];"
-            f"[1:v]format=rgba[bg];[bg][capm]overlay={x}:{y}:shortest=1,"
+            f"[2:v]format=gray,scale={width}:{height},{still}[m];[cap][m]alphamerge[capm];"
+            f"[1:v]format=rgba,{still}[bg];[bg][capm]overlay={x}:{y}:shortest=1,"
             "subtitles=captions.ass:fontsdir=fonts,format=yuv420p[out]")
 
 
@@ -648,7 +650,7 @@ def compose(build, frames_list, scene, mask, crop, total, out, audio=None, fonts
     if fonts and not os.path.exists(link):
         shutil.copytree(fonts, link)
     cmd = [ffmpeg, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", frames_list,
-           "-loop", "1", "-framerate", "30", "-i", scene, "-loop", "1", "-framerate", "30", "-i", mask]
+           "-framerate", "30", "-i", scene, "-framerate", "30", "-i", mask]
     cmd += ["-i", audio] if audio else []
     # The looped scene and mask never end, so the length is set here.
     cmd += ["-t", f"{min(total, preview) if preview else total:.3f}", "-filter_complex", filter_graph(crop), "-map", "[out]"]
