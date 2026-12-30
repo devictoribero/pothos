@@ -128,16 +128,19 @@ def read_json(path):
         return None
 
 
-def approval(folder, script):
-    """approved, changed (approved once, what is said moved since) or never."""
+def approval(root, folder, script):
+    """approved, changed (approved once, what is said or what the stage says is not real moved since) or never."""
     saved = read_json(os.path.join(folder, "approved.json"))
     if not isinstance(saved, dict):
         return "never"
-    return "approved" if saved.get("narration") == lib.narration_hash(script) else "changed"
+    note = stage_note(root, folder, script)
+    # An approval from before the note was kept has no "stage".
+    same = saved.get("narration") == lib.narration_hash(script) and saved.get("stage", note) == note
+    return "approved" if same else "changed"
 
 
-def need_approval(folder, script):
-    state = approval(folder, script)
+def need_approval(root, folder, script):
+    state = approval(root, folder, script)
     if state != "approved":
         why = "was never approved" if state == "never" else "changed since it was approved"
         raise Stop(EXIT_NOTHING, f"the narration {why}: show `demo.py script {script['slug']}` to the person and run "
@@ -315,13 +318,13 @@ def where_it_stopped(out, log_path):
 def play(root, folder, script, cfg, mode, out, stall):
     """One run of the recorder. Returns 0, an exit code, or 'stalled'."""
     seconds = lengths(script, folder, cfg)[0] if mode == "record" else [0.0] * len(script["steps"])
-    plan = lib.build_plan(script, cfg["url"], seconds, cfg.get("allow_writes") or [])
+    stage = stage_file(root, folder, script)
+    plan = {**lib.build_plan(script, cfg["url"], seconds, cfg.get("allow_writes") or []), "stage_hash": lib.file_hash(stage)}
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
     plan_path = os.path.join(out, "plan.json")
     with open(plan_path, "w", encoding="utf-8") as fh:
         json.dump(plan, fh, indent=1, ensure_ascii=False)
-    stage = stage_file(root, folder, script)
     env = {**os.environ, "DEMO_PLAN": plan_path, "DEMO_OUT": out, "DEMO_MODE": mode, "DEMO_STAGE": stage or ""}
     command, installed, proc = cfg["command"], [], None
     log_path = os.path.join(folder, f"{mode}.log")
@@ -389,7 +392,7 @@ def rehearse(root, slug, args):
 def record(root, slug, args):
     folder = demo_dir(root, slug)
     script, cfg = valid_script(folder), settings(root, True)
-    need_approval(folder, script)
+    need_approval(root, folder, script)
     stall, retries = number_flag(args, "--stall", 180.0), number_flag(args, "--retries", 1, whole=True)
     for unfinished in set(take_folders(folder)) - set(finished_takes(folder)):
         shutil.rmtree(unfinished, ignore_errors=True)   # left by a run that was interrupted
@@ -424,14 +427,17 @@ def compose(root, slug, args):
     folder = demo_dir(root, slug)
     script, cfg = valid_script(folder), settings(root, False)
     preview = number_flag(args, "--preview", None)
-    need_approval(folder, script)
+    need_approval(root, folder, script)
     takes = finished_takes(folder)
     if not takes:
         raise Stop(EXIT_NOTHING, "no take to compose; run record first")
     take = takes[-1]
     frames, frame_lengths, marks = lib.read_take(take)
     ids = [step["id"] for step in script["steps"]]
-    if not lib.same_screen(script, read_json(os.path.join(take, "plan.json"))) or [s["id"] for s in marks["steps"]] != ids:
+    plan = read_json(os.path.join(take, "plan.json"))
+    current = lib.file_hash(stage_file(root, folder, script))
+    if (not lib.same_screen(script, plan) or plan.get("stage_hash", current) != current
+            or [s["id"] for s in marks["steps"]] != ids):
         raise Stop(EXIT_NOTHING, "the start, the stage or a step's actions changed since the newest take was recorded; "
                                  "rehearse and record again (a change to a line's wording alone needs no new take)")
     seconds, voiced = lengths(script, folder, cfg)
@@ -488,18 +494,18 @@ def show_script(root, folder):
                             stage_note(root, folder, script), times.get("starts") if current else None))
     for warning in read_script(folder)[2]:
         print(f"warning: {warning}")
-    print({"approved": "\nApproved as it stands.", "changed": "\nWhat is said changed since it was approved.",
-           "never": "\nNot approved yet."}[approval(folder, script)])
+    print({"approved": "\nApproved as it stands.", "changed": "\nWhat is said, or what the stage prepares, changed since it was approved.",
+           "never": "\nNot approved yet."}[approval(root, folder, script)])
     return 0
 
 
-def approve(folder, args):
+def approve(root, folder, args):
     script = valid_script(folder)
     quote = (flag(args, "--quote") or "").strip()
     if not quote:
         raise Stop(EXIT_USAGE, "approve needs --quote with the person's own words of approval, as they typed them")
     with open(os.path.join(folder, "approved.json"), "w", encoding="utf-8") as fh:
-        json.dump({"narration": lib.narration_hash(script), "quote": quote, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, fh)
+        json.dump({"narration": lib.narration_hash(script), "stage": stage_note(root, folder, script), "quote": quote, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, fh)
     print(f"approved: {len(script['steps'])} lines of '{script['title']}'")
     return 0
 
@@ -544,7 +550,7 @@ def main(argv):
         if command == "script":
             return show_script(root, folder)
         if command == "approve":
-            return approve(folder, args)
+            return approve(root, folder, args)
         if command == "rehearse":
             return rehearse(root, slug, args)
         if command == "record":

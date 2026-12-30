@@ -229,6 +229,25 @@ class DemoTest(unittest.TestCase):
             self.script(**change)
             self.assertIn("changed since it was approved", self.shown(), change)
 
+    def test_approval_and_the_take_follow_the_stage(self):
+        stage = os.path.join(self.folder, "stage.ts")
+        self.script()
+        self.contract(demo={})
+        with open(stage, "w") as fh:
+            fh.write("// SAMPLE data; saving writes nothing.\nexport const a = 1;\n")
+        self.run_script("approve", "orders-by-region", "--quote", YES)
+        self.assertEqual(self.run_script("record", "orders-by-region").returncode, 0)
+        with open(stage, "w") as fh:
+            fh.write("// SAMPLE data; saving writes nothing.\nexport const a = 2;\n")
+        self.assertIn("Approved as it stands.", self.shown())
+        result = self.run_script("compose", "orders-by-region")
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("record again", result.stderr)
+        with open(stage, "w") as fh:
+            fh.write("// REAL customer data; saving sends e-mails.\nexport const a = 2;\n")
+        self.assertIn("changed since it was approved", self.shown())
+        self.assertIn("changed since it was approved", self.run_script("record", "orders-by-region").stderr)
+
     def test_script_shows_what_the_voice_says_when_it_differs(self):
         self.script(pronounce={"region": "REE-jun"})
         self.assertIn("said as: We choose a REE-jun, and the list follows.", self.shown())
@@ -359,10 +378,10 @@ class DemoTest(unittest.TestCase):
                               capture_output=True, text=True).stdout
 
     def test_the_cypress_recorder_is_installed_for_the_run_and_removed_after_it(self):
-        self.approved(stage="busy-store")
         os.makedirs(os.path.join(self.demos, "_stages"))
         with open(os.path.join(self.demos, "_stages", "busy-store.ts"), "w") as fh:
             fh.write("export const before = () => { /* forty orders */ };\n")
+        self.approved(stage="busy-store")
         self.cypress_contract()
         result = self.run_script("record", "orders-by-region")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -627,7 +646,11 @@ class ScriptTest(unittest.TestCase):
             for name, text, expected in (
                     ("a.ts", "/* eslint-disable */\n/** Stage: forty orders.\n * Nothing is written. */\nexport {}", "Stage: forty orders.\nNothing is written."),
                     ("b.py", "#!/usr/bin/env python3\n# Stage: forty orders.\n# Nothing is written.\nimport os\n# later", "Stage: forty orders.\nNothing is written."),
-                    ("c.ts", "export const before = () => {};", None)):
+                    ("c.ts", "export const before = () => {};", None),
+                    ("d.ts", "// Stage: forty orders.\n// Nothing is written.\ncy.intercept('**/orders/*', x);\ncy.intercept('**/orders?*', y);",
+                     "Stage: forty orders.\nNothing is written."),
+                    ("e.ts", "import { a,\n  b } from './x';\nimport './y';\n\n/* Stage: forty orders. */\nexport {}", "Stage: forty orders."),
+                    ("f.ts", "cy.intercept('**/orders/*', x);\n// a note on the code\ncy.intercept('**/a?*', y);", None)):
                 path = os.path.join(tmp, name)
                 with open(path, "w") as fh:
                     fh.write(text)
