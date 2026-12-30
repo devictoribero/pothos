@@ -5,6 +5,10 @@ Usage:
   vendor_sync.py check            compare each pinned commit with upstream HEAD
   vendor_sync.py update [NAME...] copy upstream HEAD over the local folder and record the new commit
   vendor_sync.py overrides        re-apply the frontmatter overrides to the local copies
+  vendor_sync.py propose CHECK CHECKS OUTCOME
+                                  commit the update, push it to the vendor-sync branch and open a pull request; where
+                                  GitHub does not let the token open one, an issue with the link to open it. CHECK is
+                                  the output of `check`, CHECKS the one of scripts/check.py and OUTCOME success or failure
 
 Two optional fields per entry adjust the copy's frontmatter after every update, and nothing else:
 "model_invocable": true removes disable-model-invocation, so the skill also starts from plain language,
@@ -16,14 +20,19 @@ a person reviews the resulting diff and the evals before merging. Needs git and 
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLUGIN = os.path.join(ROOT, "plugins", "pothos")
 MANIFEST = os.path.join(PLUGIN, "vendor.json")
+BRANCH = "vendor-sync"
+TITLE = "chore(vendor): update pinned third-party skills"
+BOT = ["-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com"]
 
 
 def load():
@@ -143,6 +152,72 @@ def update(names):
     return 0
 
 
+def fenced(text):
+    """Text of others as a code block, where GitHub acts on no @name and no "fixes #12"."""
+    fence = "~" * (3 + max(map(len, re.findall("~+", text)), default=0))
+    return f"{fence}text\n{text.strip()}\n{fence}\n"
+
+
+def report(changes, checks, outcome):
+    """The text of the pull request: what moved upstream and whether the repository's checks pass with it."""
+    links = dict.fromkeys(re.findall(r"^  (https://github\.com/\S+/compare/\S+)$", changes, re.M))
+    lines = ["The skills copied from other repositories have an update. Read the diff and run the evals before merging.\n",
+             *(f"- {link}" for link in links)]
+    if outcome == "success":
+        lines.append("\n**Checks:** `scripts/check.py` passes with it.\n")
+    else:
+        lines += ["\n**Checks: `scripts/check.py` fails with it.** The end of its output:\n", fenced("\n".join(checks.splitlines()[-60:])[-8000:])]
+    return "\n".join([*lines, "What changed:\n", fenced(changes[:40000])])
+
+
+def git(*args, check=True):
+    result = subprocess.run(["git", "-C", ROOT, *args], capture_output=True, text=True)
+    if check and result.returncode:
+        sys.exit(f"git {args[0]} failed: {result.stderr.strip()}")
+    return result
+
+
+def gh(*args, body=None):
+    return subprocess.run(["gh", *args], cwd=ROOT, input=body, capture_output=True, text=True)
+
+
+def number_of(kind, *args):
+    """The number of the open pull request or issue this script opened before, or None."""
+    found = gh(kind, "list", "--state", "open", "--limit", "500", "--json", "number,title", *args)
+    if found.returncode:
+        sys.exit(found.stderr.strip())
+    return next((str(item["number"]) for item in json.loads(found.stdout) if item["title"] == TITLE), None)
+
+
+def propose(changes, checks, outcome):
+    base, repository = os.environ.get("GITHUB_REF_NAME") or "main", os.environ["GITHUB_REPOSITORY"]
+    body = report(changes, checks, outcome)
+    git("add", "plugins/pothos")
+    git(*BOT, "commit", "-q", "-m", TITLE)
+    # The same update as last week is not pushed again: that would run CI and drop the approvals for nothing.
+    if git("fetch", "-q", "origin", BRANCH, check=False).returncode or git("diff", "--quiet", "FETCH_HEAD", "HEAD", check=False).returncode:
+        git("push", "-q", "--force", "origin", f"HEAD:refs/heads/{BRANCH}")
+    number = number_of("pr", "--head", BRANCH)
+    opened = (gh("pr", "edit", number, "--body-file", "-", body=body) if number else
+              gh("pr", "create", "--base", base, "--head", BRANCH, "--title", TITLE, "--body-file", "-", body=body))
+    if opened.returncode == 0:
+        print(opened.stdout.strip())
+        return 0
+    print(f"no pull request: {opened.stderr.strip()}", file=sys.stderr)
+    number = number_of("issue")
+    if not number:
+        created = gh("issue", "create", "--title", TITLE, "--body-file", "-", body=body)
+        if created.returncode:
+            print(created.stderr.strip(), file=sys.stderr)
+            return 1
+        number = created.stdout.strip().rsplit("/", 1)[-1]
+    query = urllib.parse.urlencode({"expand": 1, "title": TITLE, "body": f"Closes #{number}"})
+    link = f"https://github.com/{repository}/compare/{base}...{BRANCH}?{query}"
+    edited = gh("issue", "edit", number, "--body-file", "-", body=f"**[Open the pull request]({link})**\n\n{body}")
+    print(edited.stdout.strip() or edited.stderr.strip())
+    return edited.returncode
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
     if not args or args[0] in ("-h", "--help"):
@@ -152,11 +227,17 @@ if __name__ == "__main__":
         sys.exit(check())
     if args[0] == "update":
         sys.exit(update(args[1:]))
+    if args[0] == "propose" and len(args) == 4 and args[3] in ("success", "failure"):
+        texts = []
+        for name in args[1:3]:
+            with open(name, encoding="utf-8", errors="replace") as fh:
+                texts.append(fh.read())
+        sys.exit(propose(*texts, args[3]))
     if args[0] == "overrides":
         entries, _ = load()
         for name, entry in entries.items():
             if apply_overrides(os.path.join(PLUGIN, entry["local_path"], "SKILL.md"), entry):
                 print(f"{name}: overrides applied")
         sys.exit(0)
-    print(f"unknown command '{args[0]}'", file=sys.stderr)
+    print(f"unknown command '{' '.join(args)}'", file=sys.stderr)
     sys.exit(64)

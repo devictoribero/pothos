@@ -1,10 +1,12 @@
 name: vendor-sync
 
-# Weekly: if a pinned third-party skill has a newer upstream commit, copy it in and open a pull request.
+# Weekly: if a pinned third-party skill has a newer upstream commit, copy it in and propose it, also when
+# the checks fail with it: the text says so, and the run ends in red.
 # A person reviews the diff and runs the evals locally before merging; nothing updates on its own.
-# Needs the repository setting "Allow GitHub Actions to create and approve pull requests". With the
-# default token, the opened pull request does not trigger check.yml; add a VENDOR_SYNC_TOKEN secret
-# (a fine-grained token with contents and pull-requests write) so CI runs on it.
+# With the repository's default settings Actions cannot open a pull request, so an issue brings the link to
+# open it, and CI runs on it because a person did. The setting "Allow GitHub Actions to create and approve
+# pull requests" makes it open one, but CI does not run on it unless a VENDOR_SYNC_TOKEN secret exists
+# (a fine-grained token with contents, issues and pull-requests write).
 on:
   schedule:
     - cron: "0 7 * * 1"
@@ -13,12 +15,15 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  issues: write
 
 jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false  # the checks run code that just came from upstream
       - name: Check upstream
         id: check
         shell: bash
@@ -32,15 +37,19 @@ jobs:
         if: steps.check.outputs.status == '10'
         run: python3 scripts/vendor_sync.py update
       - name: Script tests and skill lint
+        id: checks
         if: steps.check.outputs.status == '10'
-        run: python3 scripts/check.py
-      - name: Open pull request
+        continue-on-error: true
+        shell: bash
+        run: python3 scripts/check.py 2>&1 | tee checks.txt
+      - name: Propose the update
         if: steps.check.outputs.status == '10'
-        uses: peter-evans/create-pull-request@v6
-        with:
-          token: ${{ secrets.VENDOR_SYNC_TOKEN || github.token }}
-          branch: vendor-sync
-          title: "chore(vendor): update pinned third-party skills"
-          commit-message: "chore(vendor): update pinned third-party skills"
-          body-path: check.txt
-          add-paths: plugins/pothos
+        env:
+          GH_TOKEN: ${{ secrets.VENDOR_SYNC_TOKEN || github.token }}
+          OUTCOME: ${{ steps.checks.outcome }}
+        run: |
+          gh auth setup-git
+          python3 scripts/vendor_sync.py propose check.txt checks.txt "$OUTCOME"
+      - name: End in red when the checks fail
+        if: steps.checks.outcome == 'failure'
+        run: exit 1
