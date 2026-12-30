@@ -418,6 +418,7 @@ def unfixed_transitives(audit, entries):
 
 
 def open_pull_requests(root, label):
+    """Every package an open pull request updates, one item each: a batch gives several with the same number."""
     done, error = run([binary("gh"), "pr", "list", "--state", "open", "--label", label, "--json",
                        "number,title,body,headRefName,author,isDraft", "--limit", "100"], root)
     if done is None or done.returncode != 0:
@@ -428,11 +429,22 @@ def open_pull_requests(root, label):
         return None, "gh pr list: not JSON"
     out = []
     for item in items:
-        meta = {k.lower(): v for k, v in METADATA.findall(item.get("body") or "")}
-        out.append({"number": item.get("number"), "title": item.get("title"), "branch": item.get("headRefName"),
-                    "author": ((item.get("author") or {}).get("login")), "draft": item.get("isDraft"),
-                    "root": meta.get("root"), "target": meta.get("target"), "driver": meta.get("driver")})
+        for meta in footers(item.get("body")) or [{}]:
+            out.append({"number": item.get("number"), "title": item.get("title"), "branch": item.get("headRefName"),
+                        "author": ((item.get("author") or {}).get("login")), "draft": item.get("isDraft"),
+                        "root": meta.get("root"), "target": meta.get("target"), "driver": meta.get("driver")})
     return out, None
+
+
+def footers(body):
+    """The packages a pull request body declares: one block of `Dependency-` lines each, opened by its Root."""
+    blocks = []
+    for field, value in METADATA.findall(body or ""):
+        if field == "Root":
+            blocks.append({})
+        if blocks:
+            blocks[-1][field.lower()] = value
+    return blocks
 
 
 def policy(root, path):
@@ -641,11 +653,21 @@ def reconcile(entry, pulls):
             if pr.get("target") == entry.get("target"):
                 return "existing-pr", pr["number"]
             return "supersede", pr["number"]
-    stem = re.escape(entry["name"])
+    # The whole name: `react` is not in "Bump react-dropzone" nor in "Bump @types/react".
+    whole = re.compile(r"(?<![\w@/.-])" + re.escape(entry["name"]) + r"(?![\w/-]|\.\w)")
     for pr in pulls or []:
-        if not pr.get("root") and re.search(r"\b" + stem + r"\b", pr.get("title") or ""):
+        if not pr.get("root") and whole.search(pr.get("title") or ""):
             return "overlaps-person", pr["number"]
     return None, None
+
+
+def keep_batches_whole(entries):
+    """A batch pull request about to be superseded closes with every package in it, so the ones already at their target
+    there are candidates again: the new pull request has to carry them too."""
+    closing = {e["related_pr"] for e in entries.values() if e["status"] == "candidate" and e.get("reconciliation") == "supersede"}
+    for entry in entries.values():
+        if entry["reason"] == "existing-pr" and entry["related_pr"] in closing:
+            entry.update(status="candidate", reason=None, reconciliation="supersede")
 
 
 def peer_conflicts(entries):
@@ -801,7 +823,7 @@ def _plan(root, data, pkg, entries, settings, today):
     audit, audit_error = advisories(root, pm)
     record["sources"]["audit"] = {"command": f"{pm} audit --json" if pm else None, "error": audit_error, "packages": sorted(audit or {})}
     pulls, gh_error = open_pull_requests(root, settings["label"])
-    record["sources"]["pull_requests"] = {"label": settings["label"], "error": gh_error, "count": len(pulls or [])}
+    record["sources"]["pull_requests"] = {"label": settings["label"], "error": gh_error, "count": len({p["number"] for p in pulls or []})}
     record["open_pull_requests"] = pulls or []
     scripts = pkg.get("scripts") or {}
     failed = False
@@ -858,6 +880,7 @@ def _plan(root, data, pkg, entries, settings, today):
             entry["related_pr"], entry["reconciliation"] = number, relation
         entry["hint"] = ("hygiene batch, wide radius: read the changelog against the imported symbols before applying"
                          if entry["driver"] == "drift-safe" and entry["impact"]["radius"] == "wide" else None)
+    keep_batches_whole(entries)
     failed = peer_conflicts(entries) or failed
     record["entries"] = entries
     record["sources"]["audit"]["note"] = unfixed_transitives(audit, entries)
