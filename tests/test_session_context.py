@@ -140,6 +140,7 @@ class SessionContextTest(unittest.TestCase):
         self.write({"version": 1, "verify": {"full": "npm test"}, "tracker": {"kind": "local", "path": "work"}})
         text = self.ctx()
         self.assertIn("`work/<feature-slug>/spec.md`", text)
+        self.assertIn("tickets.py\" [folder]` lists them", text)
         self.assertNotIn(".scratch/", text)
 
     def test_no_tracker_falls_back_to_local_markdown_and_says_so(self):

@@ -57,7 +57,8 @@ def local_tracker_lines(folder, short=()):
         "numbered from `01`; never one combined file. To publish, create the file and its folder; to fetch, read the path or number given.",
         "- Lines near the top of a ticket: `Status:` holds its triage role, then `claimed` or `resolved`; `Blocked by: NN, NN` names its "
         "blockers. Comments go at the bottom under `## Comments`.",
-        "- Frontier: the tickets that are open, unclaimed and whose blockers are all `resolved`, lowest number first. Claim one by "
+        "- Frontier: the tickets that are open, unclaimed and whose blockers are all `resolved`, lowest number first. "
+        f"`python3 \"{os.path.join(HERE, 'tickets.py')}\" [folder]` lists them and what blocks the rest. Claim one by "
         "saving `Status: claimed` before any work; resolve it with the answer under `## Answer`, then `Status: resolved`.",
         f"- `/wayfinder`: the map is `{folder}<effort>/map.md`, its child tickets sit in `issues/` beside it with a `Type:` line, and "
         "resolving one adds its gist and link to the map's Decisions-so-far.",
