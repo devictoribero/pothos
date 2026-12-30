@@ -55,6 +55,19 @@ class RetroContextTest(unittest.TestCase):
         self.finding("no-frontmatter", "status: open\n")
         self.assertIn("Open findings for this repository: 2.", self.ctx())
 
+    def occurrences(self, slug, count, severity="medium", status="open"):
+        self.finding(slug, f"---\nstatus: {status}\nseverity: {severity}\n---\n")
+        with open(os.path.join(self.folder, f"{slug}.md"), "a") as fh:
+            fh.write("\n## Occurrences\n\n" + "- 2026-10-29, here: it happened.\n" * count + "\n## Proposal\n\n- one\n- two\n- three\n")
+
+    def test_names_the_open_finding_that_keeps_coming_back(self):
+        self.occurrences("seen-once", 1, "high")
+        self.assertNotIn("Seen most", self.ctx())
+        self.occurrences("closed", 9, "high", status="done")
+        self.occurrences("milder", 3, "low")
+        self.occurrences("worse", 3, "high")
+        self.assertIn('Seen most, 3 times: `worse.md`, "worse".', self.ctx())
+
     def test_the_format_file_ships_with_the_plugin(self):
         self.assertTrue(os.path.isfile(os.path.join(ROOT, "plugins", "pothos", "shared", "retro-findings.md")))
 
