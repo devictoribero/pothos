@@ -45,7 +45,8 @@ if args[:1] == ["view"]:
     name, version = (spec.rsplit("@", 1) if "@" in spec[1:] else (spec, ""))
     pkg = reg.get(name)
     if not pkg:
-        print("npm ERR! 404 Not Found - " + spec, file=sys.stderr); sys.exit(1)
+        print(json.dumps({"error": {"code": "E404", "summary": "Not Found - GET https://registry.npmjs.org/" + name, "detail": ""}}))
+        print("npm error code E404\nnpm error A complete log of this run can be found in: /root/.npm/_logs/debug-0.log", file=sys.stderr); sys.exit(1)
     fields = [a for a in args[2:] if a != "--json"]
     if fields == ["peerDependencies"]:
         if pkg.get("peers-down"):
@@ -373,6 +374,17 @@ class RepoTest(unittest.TestCase):
             self.assertNotIn("driver", entry)
         self.assertEqual(record["status"], "planned-with-failures")
 
+    def test_a_registry_failure_says_what_npm_said_and_not_where_its_log_is(self):
+        self.json(os.path.join(self.fake, "registry.json"), {})
+        result, _ = self.plan("swiper")
+        self.assertIn("swiper: failed, registry data missing: E404: Not Found - GET https://registry.npmjs.org/swiper", result.stdout)
+
+    def test_a_deprecated_package_with_nothing_newer_is_not_up_to_date(self):
+        self.package({"request": "^2.88.2"}, {})
+        result, record = self.plan()
+        self.assertIn("request: skipped, deprecated (no newer version to move to; request has been deprecated)", result.stdout)
+        self.assertEqual(record["entries"]["request"]["driver"], "eol")
+
     def test_advisories_unavailable_fails_every_entry(self):
         open(os.path.join(self.fake, "audit-down"), "w").close()
         result, record = self.plan()
@@ -509,6 +521,30 @@ class RepoTest(unittest.TestCase):
         self.assertEqual([h["status"] for h in entry["history"]], ["applied", "in-progress", "pr-opened"])
         self.assertEqual(self.run_script("update", path, "nothing", "--status", "applied").returncode, 64)
         self.assertEqual(self.run_script("update", path, "lodash", "--status", "green").returncode, 64)
+
+    def test_a_failure_recorded_by_a_person_or_a_gate_shows_its_note(self):
+        self.plan()
+        path = os.path.join(self.home, "deps", "github.com", "acme", "shop", "2026-07-13.json")
+        done = self.run_script("update", path, "lodash", "--status", "failed", "--note", "type-check: 3 errors in src/upload.ts")
+        self.assertIn("lodash: failed, type-check: 3 errors in src/upload.ts", done.stdout)
+        self.assertIn("lodash: failed, type-check: 3 errors in src/upload.ts", self.run_script("summary", path).stdout)
+
+    def test_an_update_through_latest_lands_in_the_record(self):
+        self.plan()
+        folder = os.path.join(self.home, "deps", "github.com", "acme", "shop")
+        self.assertEqual(self.run_script("update", os.path.join(folder, "latest"), "lodash", "--status", "applied").returncode, 0)
+        self.assertEqual(os.readlink(os.path.join(folder, "latest")), "2026-07-13.json")
+        self.assertEqual(load(os.path.join(folder, "2026-07-13.json"))["entries"]["lodash"]["status"], "applied")
+
+    def test_updates_at_the_same_time_all_land(self):
+        self.plan()
+        path = os.path.join(self.home, "deps", "github.com", "acme", "shop", "2026-07-13.json")
+        names = sorted(load(path)["entries"])
+        for status in ("applied", "in-progress", "reported"):
+            running = [subprocess.Popen([sys.executable, SCRIPT, "update", path, name, "--status", status], env=self.env,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for name in names]
+            self.assertEqual({process.wait() for process in running}, {0})
+            self.assertEqual({entry["status"] for entry in load(path)["entries"].values()}, {status})
 
     def test_summary_reads_a_record_back(self):
         self.plan()
