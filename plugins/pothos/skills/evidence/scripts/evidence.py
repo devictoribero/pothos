@@ -11,7 +11,8 @@ Usage:
                                                    run it again in a worktree of the commit the branch left that ref at
                                                    (after run.setup) and keep those as before-…
   evidence.py serve [--app NAME] [--env NAME] [--timeout SECS]
-                                                   start the contract's dev command, wait for its URL
+                                                   start the contract's dev command, wait for its URL; fails when the server
+                                                   there runs another checkout or environment
   evidence.py stop PID                             stop a server started by serve
   evidence.py shot URL NAME [--width W] [--height H] [--wait MS]
                                                    headless browser screenshot into the evidence folder
@@ -341,6 +342,20 @@ def shlex_quote(value):
     return shlex.quote(value)
 
 
+def server_file(root, url):
+    """Where `serve` notes the server it started at a URL. Beside the branch folders, because every checkout of the
+    repository uses the same ports."""
+    return os.path.join(os.path.dirname(evidence_dir(root)), ".servers", safe_name(url) + ".json")
+
+
+def read_server(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
 def serve(root, args):
     data = load(root)
     run = data.get("run") or {}
@@ -363,19 +378,35 @@ def serve(root, args):
     if not command or not url:
         print("the contract needs a dev command (run.dev, an environment or the app's dev) and its URL to serve the app", file=sys.stderr)
         return 3
+    try:
+        timeout = float(flag(args, "--timeout", "180"))
+    except ValueError:
+        print(f"--timeout takes a number of seconds, not '{flag(args, '--timeout')}'", file=sys.stderr)
+        return 64
+    record = server_file(root, url)
     if answers(url):
-        print(f"already-running url={url}")
+        server = read_server(record)
+        if server and (server["root"], server["dev"]) != (root, command):
+            print(f"{url} serves {server['root']} with `{server['dev']}`, not this checkout with `{command}`; "
+                  f"unless someone is using it, stop it first: evidence.py stop {server['pid']}", file=sys.stderr)
+            return 1
+        print("already-running " + (f"pid={server['pid']} " if server else "") + f"url={url}")
+        if not server:
+            print("evidence.py did not start this server: check that it runs this checkout's code", file=sys.stderr)
         return 0
     log_path = os.path.join(folder(root), f"server-{safe_name(app_name or 'app')}.log")
     log = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(command, shell=True, cwd=root, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    timeout = float(flag(args, "--timeout", "180"))
+    os.makedirs(os.path.dirname(record), exist_ok=True)
+    with open(record, "w", encoding="utf-8") as fh:
+        json.dump({"pid": proc.pid, "root": root, "dev": command, "url": url}, fh)
     deadline = time.monotonic() + timeout
     exited_clean = False
     while time.monotonic() < deadline:
         # A command that exits 0 may have started the server in the background (a daemon, a container):
         # keep waiting for the URL. A non-zero exit means it failed.
         if proc.poll() is not None and proc.returncode != 0:
+            os.remove(record)
             print(f"the dev command exited with {proc.returncode} before {url} answered; log {log_path}", file=sys.stderr)
             return 1
         if proc.poll() is not None and not exited_clean:
@@ -387,16 +418,30 @@ def serve(root, args):
         time.sleep(0.2)
     stop(proc.pid)
     print(f"{url} did not answer in time; stopped the server; log {log_path}", file=sys.stderr)
+    os.remove(record)
     return 1
 
 
-def stop(pid):
+def stop(pid, root=None):
+    """Ends the server and, when `serve` noted its URL, waits until the URL stops answering."""
+    noted = os.path.dirname(server_file(root, "")) if root else ""
+    paths = [os.path.join(noted, name) for name in os.listdir(noted)] if os.path.isdir(noted) else []
+    record = next((path for path in paths if (read_server(path) or {}).get("pid") == int(pid)), None)
+    url = read_server(record)["url"] if record else None
+    if record:
+        os.remove(record)
     try:
         os.killpg(int(pid), signal.SIGTERM)
+        done, deadline = f"stopped {pid}", time.monotonic() + 10
     except ProcessLookupError:
-        print(f"no process group {pid}")
-        return 0
-    print(f"stopped {pid}")
+        done, deadline = f"no process group {pid}", 0
+    while url and answers(url):
+        if time.monotonic() > deadline:
+            print(f"{done}, but {url} still answers: the dev command left the server outside its own processes "
+                  "(a container, a daemon), so stop it the repository's way", file=sys.stderr)
+            return 1
+        time.sleep(0.1)
+    print(done)
     return 0
 
 
@@ -585,6 +630,8 @@ def main(argv):
         return 0 if argv else 64
     root = contract.repo_root(os.getcwd())
     cmd, rest = argv[0], argv[1:]
+    if cmd in ("shot", "sim", "emu") and os.path.basename(evidence_dir(root)) == "detached":
+        print("HEAD is detached, so the image is not kept with a branch; run this from the branch's checkout", file=sys.stderr)
     if cmd == "dir":
         print(folder(root))
         return 0
@@ -597,7 +644,7 @@ def main(argv):
     if cmd == "serve":
         return serve(root, rest)
     if cmd == "stop" and len(rest) == 1 and rest[0].isdigit() and int(rest[0]) > 1:  # 0 and 1 would signal this shell
-        return stop(rest[0])
+        return stop(rest[0], root)
     if cmd == "shot" and len(rest) >= 2:
         return shot(root, rest)
     if cmd == "sim" and len(rest) == 1:
