@@ -12,9 +12,11 @@ Usage:
                                                             create the folder from the page template; prints its path.
                                                             --parent nests the page under an earlier one in the sidebar
   artifact.py parent FOLDER PARENT|none                     change where a page sits in the sidebar
-  artifact.py put FOLDER RELPATH                            write stdin to FOLDER/RELPATH (the only way skills write pages)
+  artifact.py put FOLDER RELPATH                            write stdin to FOLDER/RELPATH (the only way skills write pages);
+                                                            empty input is refused and leaves the file as it was
   artifact.py light FILE...                                 make archify diagrams open in the light theme by default
-  artifact.py register DIR                                  add or refresh DIR's line in INDEX.md (needs summary.md),
+  artifact.py register DIR                                  add or refresh DIR's line in INDEX.md (needs summary.md), with
+                                                            today's commit when the page changed, make its diagrams light,
                                                             drop archify's receipt files from DIR/diagrams, rebuild the
                                                             sidebar for every page of the repository, and point
                                                             <repo folder>/latest at this page
@@ -25,6 +27,8 @@ Usage:
 Exit codes: 0 ok, 1 failure (including: nothing to patch, no browser), 64 usage error. Standard library only.
 """
 import datetime
+import glob
+import hashlib
 import html
 import json
 import os
@@ -44,6 +48,11 @@ NAV_TAG = '<script src="../nav.js"></script>'
 ARCHIFY_FALLBACK = re.compile(r"window\.matchMedia\('\(prefers-color-scheme: light\)'\)\.matches\s*\?\s*'light'\s*:\s*'dark'")
 ARCHIFY_LIVE_OS = re.compile(r"apply\(e\.matches\s*\?\s*'light'\s*:\s*'dark'\);")
 ARCHIFY_ASKS_OS = re.compile(r"prefers-color-scheme:[^)]*\)['\"]\)\s*\.matches")
+
+
+# What the template's own words are in the page's language; English for any other than these.
+LABELS = {"en": {"DARK": "Dark theme", "LIGHT": "Light theme", "TOGGLE": "Change theme", "FULL": "Open full screen"},
+          "es": {"DARK": "Tema oscuro", "LIGHT": "Tema claro", "TOGGLE": "Cambiar tema", "FULL": "Abrir a pantalla completa"}}
 
 
 def repo_folder(start):
@@ -101,13 +110,17 @@ def cmd_new(args):
         print("exists: update it instead of creating a duplicate", file=sys.stderr)
         return 0
     os.makedirs(os.path.join(folder, "diagrams"))
-    with open(TEMPLATE, encoding="utf-8") as fh:
-        page = fh.read().replace("{{TITLE}}", html.escape(title)).replace("{{LANG}}", html.escape(lang))
-    with open(os.path.join(folder, "index.html"), "w", encoding="utf-8") as fh:
-        fh.write(page)
     meta = {"title": title, "slug": slug, "created": datetime.date.today().isoformat(),
             "repo": contract.git(["remote", "get-url", "origin"], repo),
             "commit": contract.git(["rev-parse", "--short", "HEAD"], repo), "parent": parent}
+    where = [os.path.basename(base) if meta["repo"] else None, meta["created"], meta["commit"]]
+    words = {**LABELS.get(lang[:2].lower(), LABELS["en"]), "TITLE": title, "LANG": lang, "META": " · ".join(filter(None, where))}
+    with open(TEMPLATE, encoding="utf-8") as fh:
+        page = fh.read()
+    for key, value in words.items():
+        page = page.replace("{{" + key + "}}", html.escape(value))
+    with open(os.path.join(folder, "index.html"), "w", encoding="utf-8") as fh:
+        fh.write(page)
     with open(os.path.join(folder, "meta.json"), "w", encoding="utf-8") as fh:
         json.dump(meta, fh, indent=2)
     print(folder)
@@ -125,9 +138,19 @@ def cmd_put(args):
     if not is_artifact or not target.startswith(folder + os.sep):
         print("refused: put only writes inside a folder created by `artifact.py new`", file=sys.stderr)
         return 1
+    data = sys.stdin.buffer.read()  # all of it before the file is opened: opening it to write empties it
+    try:
+        empty = not data.decode("utf-8").strip()
+    except UnicodeDecodeError as exc:
+        print(f"refused: stdin is not UTF-8 text ({exc}); {args[1]} is unchanged", file=sys.stderr)
+        return 1
+    if empty:
+        print(f"refused: nothing on stdin; {args[1]} is unchanged", file=sys.stderr)
+        return 1
     os.makedirs(os.path.dirname(target), exist_ok=True)
-    with open(target, "w", encoding="utf-8") as fh:
-        fh.write(sys.stdin.read())
+    with open(target + ".tmp", "wb") as fh:
+        fh.write(data)
+    os.replace(target + ".tmp", target)
     print(f"wrote {target}")
     return 0
 
@@ -187,6 +210,23 @@ def clean_receipts(folder):
     return removed
 
 
+def refresh_commit(folder, meta):
+    """Point meta at today's commit when the page or its summary changed since it was last registered, so INDEX.md does
+    not date an updated page by the code it was first written from. Only from inside the page's own repository."""
+    digest = hashlib.sha256()
+    for name in ("index.html", "summary.md"):
+        with open(os.path.join(folder, name), encoding="utf-8") as fh:
+            digest.update(fh.read().replace(NAV_TAG + "\n", "").encode("utf-8"))
+    if meta.get("digest") == digest.hexdigest():
+        return
+    commit = contract.git(["rev-parse", "--short", "HEAD"], os.getcwd())
+    if commit and os.path.realpath(repo_folder(os.getcwd())) == os.path.dirname(folder):
+        meta.update(commit=commit, updated=datetime.date.today().isoformat())
+    meta["digest"] = digest.hexdigest()
+    with open(os.path.join(folder, "meta.json"), "w", encoding="utf-8") as fh:
+        json.dump(meta, fh, indent=2)
+
+
 def cmd_register(args):
     if len(args) != 1:
         print("usage: artifact.py register DIR", file=sys.stderr)
@@ -205,9 +245,11 @@ def cmd_register(args):
             return 1
     with open(meta_path, encoding="utf-8") as fh:
         meta = json.load(fh)
+    refresh_commit(folder, meta)
+    updated = f" · updated {meta['updated']}" if meta.get("updated", meta["created"]) != meta["created"] else ""
     index = os.path.join(os.path.dirname(folder), "INDEX.md")
     name = os.path.basename(folder)
-    line = f"- [{meta['title']}]({name}/index.html) · {meta['created']} · commit {meta.get('commit') or 'n/a'} · {first_line(summary)} · summary: {name}/summary.md"
+    line = f"- [{meta['title']}]({name}/index.html) · {meta['created']}{updated} · commit {meta.get('commit') or 'n/a'} · {first_line(summary)} · summary: {name}/summary.md"
     lines = []
     if os.path.isfile(index):
         with open(index, encoding="utf-8") as fh:
@@ -218,6 +260,9 @@ def cmd_register(args):
     with open(index, "w", encoding="utf-8") as fh:
         fh.write("# Explanations\n\nNewest first. Read summary.md before opening the HTML.\n\n" + "\n".join(l for l in lines if l.startswith("- ")) + "\n")
     receipts = clean_receipts(folder)
+    diagrams = sorted(glob.glob(os.path.join(glob.escape(folder), "diagrams", "*.html")))
+    if diagrams:
+        cmd_light(diagrams)  # it names a diagram it cannot patch; the page is registered all the same
     build_nav(os.path.dirname(folder))
     latest = os.path.join(os.path.dirname(folder), "latest")
     if os.path.islink(latest) or not os.path.exists(latest):

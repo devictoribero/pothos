@@ -70,12 +70,12 @@
 <div class="wrap">
   <header class="top">
     <div class="read">
-      <div class="meta"><!-- repo · date · commit --></div>
+      <div class="meta">{{META}}</div>
       <h1>{{TITLE}}</h1>
       <p class="lede"><!-- The answer in two or three sentences. --></p>
       <p class="callout" data-pothos-placeholder>This page is still being written. Reload it in a few minutes. / Esta página todavía se está escribiendo. Vuelve a cargarla en unos minutos.</p>
     </div>
-    <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Cambiar tema">Tema oscuro</button>
+    <button class="theme-toggle" id="theme-toggle" type="button" aria-label="{{TOGGLE}}">{{DARK}}</button>
   </header>
 
   <!-- Sections go here. A diagram is a figure with an iframe pointing at diagrams/<name>.html:
@@ -84,7 +84,7 @@
     <div class="read"><h2>…</h2><p>…</p></div>
     <figure>
       <div class="diagram"><iframe data-archify src="diagrams/NAME.html?theme=light" title="…" loading="lazy"></iframe></div>
-      <figcaption>What the picture shows. <a href="diagrams/NAME.html" target="_blank">Abrir a pantalla completa</a>.</figcaption>
+      <figcaption>What the picture shows. <a href="diagrams/NAME.html" target="_blank">{{FULL}}</a>.</figcaption>
     </figure>
   </section>
   -->
@@ -97,7 +97,7 @@
     function frames() { return document.querySelectorAll('iframe[data-archify]'); }
     function apply(theme) {
       root.setAttribute('data-theme', theme);
-      button.textContent = theme === 'dark' ? 'Tema claro' : 'Tema oscuro';
+      button.textContent = theme === 'dark' ? '{{LIGHT}}' : '{{DARK}}';
       frames().forEach(function (frame) {
         var src = frame.getAttribute('src').replace(/([?&])theme=(light|dark)/, '$1theme=' + theme);
         if (src.indexOf('theme=') === -1) src += (src.indexOf('?') === -1 ? '?' : '&') + 'theme=' + theme;

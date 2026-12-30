@@ -55,6 +55,52 @@ class ArtifactTest(unittest.TestCase):
         self.assertTrue(os.path.isdir(os.path.join(folder, "diagrams")))
         self.assertEqual(os.listdir(self.repo), [".git"])
 
+    def commit(self):
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty",
+                        "-m", "c"], check=True)
+        return subprocess.run(["git", "-C", self.repo, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+    def test_the_template_speaks_the_page_language_and_has_its_meta_line(self):
+        head = self.commit()
+        page = open(os.path.join(self.new(), "index.html")).read()
+        self.assertIn(f'<div class="meta">shop · {datetime.date.today().isoformat()} · {head}</div>', page)
+        self.assertIn(">Dark theme</button>", page)
+        self.assertNotIn("Tema", page)
+        self.assertNotIn("{{", page)
+        folder = run(["new", "--slug", "pagos", "--title", "Pagos", "--lang", "es-ES"], self.repo).stdout.strip()
+        self.assertIn("'Tema claro' : 'Tema oscuro'", open(os.path.join(folder, "index.html")).read())
+
+    def test_put_refuses_empty_or_broken_input_and_keeps_the_page(self):
+        folder = self.new()
+        path = os.path.join(folder, "index.html")
+        before = open(path).read()
+        for data in (b"", b" \n", b"\xff\xfe page"):
+            result = subprocess.run([sys.executable, SCRIPT, "put", folder, "index.html"], cwd=self.repo, input=data, capture_output=True)
+            self.assertEqual(result.returncode, 1, data)
+            self.assertIn(b"is unchanged", result.stderr)
+            self.assertEqual(open(path).read(), before)
+
+    def test_register_follows_the_commit_of_an_updated_page_and_makes_its_diagrams_light(self):
+        first = self.commit()
+        folder = self.new()
+        self.finish(folder)
+        with open(os.path.join(folder, "summary.md"), "w") as fh:
+            fh.write("# One\n")
+        index = lambda: open(os.path.join(self.base, "INDEX.md")).read()
+        diagram = os.path.join(folder, "diagrams", "flow.html")
+        with open(diagram, "w") as fh:
+            fh.write("<html data-theme=\"dark\"><script>theme=window.matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';</script></html>")
+        self.assertEqual(run(["register", folder], self.repo).returncode, 0)
+        self.assertIn('data-theme="light"', open(diagram).read())
+        second = self.commit()
+        run(["register", folder], self.repo)
+        self.assertIn(f"commit {first}", index())
+        with open(os.path.join(folder, "summary.md"), "w") as fh:
+            fh.write("# Two\n")
+        run(["register", folder], self.repo)
+        self.assertIn(f"commit {second}", index())
+        self.assertEqual(index().count("checkout-flow/index.html"), 1)
+
     def test_new_rejects_bad_slugs_and_reuses_existing_folders(self):
         self.assertEqual(run(["new", "--slug", "Bad Slug", "--title", "x"], self.repo).returncode, 64)
         first = self.new()
