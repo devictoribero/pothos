@@ -2,7 +2,7 @@
 """Run the contract's checks and keep a receipt per commit, outside the repository.
 
 Usage:
-  verify.py run LEVEL [--env NAME] [--wait SECONDS]
+  verify.py run LEVEL [--env NAME] [--wait SECONDS] [--again] [--dirty]
                                      LEVEL is fast, full, e2e, all (full, then e2e when configured)
                                      or mutation (the contract's mutation command on the changed files)
   verify.py wait [--wait SECONDS]    keep waiting for HEAD's run that is still going
@@ -10,7 +10,9 @@ Usage:
   verify.py show                     print HEAD's receipts as JSON
 
 Receipts live in $POTHOS_HOME/receipts/<host>/<owner>/<repo>/<commit>/<level>.json with the full log next
-to them. A run on a dirty working tree is recorded but never counts as a pass: commit first.
+to them. A run on a dirty working tree never counts as a pass, so full, e2e and all do not start on one:
+commit first, or add --dirty to run anyway and keep a receipt that does not count. A level that already
+passed for HEAD with the same command and environment is not run again; --again repeats it.
 After full, the contract's ui check runs on the branch's added lines and writes ui.json. It is advisory:
 it never changes an exit code, and check only mentions it.
 `run mutation` is advisory too and stays out of `run all`: it needs a passing clean fast or full receipt
@@ -30,6 +32,7 @@ Exit codes: 0 passed (or skipped because the level is not configured), 1 failed 
 """
 import datetime
 import fnmatch
+import glob
 import json
 import os
 import shlex
@@ -485,7 +488,38 @@ def mutation_allowed(root, data, found):
     return any(r.get("status") == "passed" and not r.get("dirty") for r in (found.get("fast"), found.get("full")) if r)
 
 
-def start(root, data, level, env, seconds):
+def levels_of(data, level):
+    """The levels `run LEVEL` records a receipt for: `all` is full, then e2e when the contract has one."""
+    if level == "all":
+        return ["full"] + (["e2e"] if command_for_any_e2e(data) else [])
+    return [] if level == "mutation" else [level]
+
+
+def passed_already(root, data, level, env):
+    """The passing clean receipts that make another run of the level pointless, or None when it has to run."""
+    wanted, (_, found) = levels_of(data, level), receipts(root)
+    for one in wanted:
+        receipt = found.get(one) or {}
+        if (receipt.get("status"), receipt.get("dirty")) != ("passed", False):
+            return None
+        if (receipt.get("command"), receipt.get("env")) != command_for(data, one, env):
+            return None
+    return [found[one] for one in wanted] or None
+
+
+def last_seconds(root, level):
+    """How long this repository's newest passing run of the level took, or None. It tells the caller what to expect."""
+    folder = os.path.dirname(paths.receipt_dir(root, "any"))
+    newest = sorted(glob.glob(os.path.join(folder, "*", f"{level}.json")), key=os.path.getmtime, reverse=True)
+    for path in newest[:20]:
+        with open(path, encoding="utf-8") as fh:
+            receipt = json.load(fh)
+        if receipt.get("status") == "passed" and receipt.get("seconds") is not None:
+            return receipt["seconds"]
+    return None
+
+
+def start(root, data, level, env, seconds, again=False, on_dirty=False):
     commit = head(root)
     if not commit:
         print("no commit yet; commit before verifying", file=sys.stderr)
@@ -505,6 +539,17 @@ def start(root, data, level, env, seconds):
         if alive(running["pid"]):
             print(f"a {running['level']} run is already going for {commit[:12]}; waiting for it", flush=True)
             return attach(root, None, seconds)
+    changed = dirty(root, data)
+    if changed and not on_dirty and level in ("full", "e2e", "all"):
+        print(f"{level}: not run. The working tree has uncommitted changes, so the receipt would not count. Commit first, "
+              "or add --dirty to run it anyway.")
+        return 1
+    done = None if again or changed else passed_already(root, data, level, env)
+    if done:
+        for receipt in done:
+            print(f"{receipt['level']}: already passed on {commit[:12]} in {receipt['seconds']}s ({receipt['at']}); not run again. "
+                  "--again repeats it.")
+        return 0
     os.makedirs(folder, exist_ok=True)
     out = os.path.join(folder, "run.out")
     args = [sys.executable, os.path.abspath(__file__), "_exec", level] + (["--env", env] if env else [])
@@ -513,6 +558,10 @@ def start(root, data, level, env, seconds):
     for stale in ("run.exit",):
         if os.path.exists(os.path.join(folder, stale)):
             os.remove(os.path.join(folder, stale))
+    took = [(one, last_seconds(root, one)) for one in levels_of(data, level)]
+    known = [f"{one} {spent:.0f}s" for one, spent in took if spent is not None]
+    if known:
+        print("last passing run: " + ", ".join(known), flush=True)
     proc = subprocess.Popen(["/bin/sh", "-c", script], cwd=root, start_new_session=True,
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     with open(marker, "w", encoding="utf-8") as fh:
@@ -564,10 +613,10 @@ def main(argv):
     cmd = argv[0]
     if cmd == "run":
         if len(argv) < 2 or argv[1] not in LEVELS + ("all", "mutation"):
-            print("usage: verify.py run fast|full|e2e|all|mutation [--env NAME] [--wait SECONDS]", file=sys.stderr)
+            print("usage: verify.py run fast|full|e2e|all|mutation [--env NAME] [--wait SECONDS] [--again] [--dirty]", file=sys.stderr)
             return 64
         data = load_contract(root, argv[1])
-        return start(root, data, argv[1], option(argv, "--env"), budget(argv))
+        return start(root, data, argv[1], option(argv, "--env"), budget(argv), "--again" in argv, "--dirty" in argv)
     if cmd == "_exec":
         data = load_contract(root, argv[1])
         return execute(root, data, argv[1], option(argv, "--env"))
