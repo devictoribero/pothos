@@ -51,8 +51,8 @@ Only when the user asks for the contract to live in the repository, so that a ch
 
 ## Audit mode
 
-1. Run `python3 "${CLAUDE_PLUGIN_ROOT}/shared/contract.py" validate --strict` and the detection script. The contract in use is the detection report's `existing_contract`: the committed one when it ends in `.pothos/contract.json`. To audit a committed contract that a private one replaces here, add `--in-repo`.
-2. Compare them. Drift means a command that names a script that no longer exists, a path that no longer exists (including `ui` folders and token files), a UI the contract has no `ui` section for, CI that now runs scripts `verify.full` does not, or a new e2e tool, mutation tool or docs folder the contract ignores.
+1. Run `python3 "${CLAUDE_PLUGIN_ROOT}/shared/contract.py" validate --strict` and the detection script. The contract in use is the detection report's `existing_contract`: the committed one when it ends in `.pothos/contract.json`. To audit a committed contract that a private one replaces here, add `--in-repo` to both.
+2. Compare them. Every entry of the report's `contract_drift` is drift, and its `proposed` value is the fix: a `verify.fast` that is not the root `check:fast` script, or is missing while that script exists. Drift also means a command that names a script that no longer exists, a path that no longer exists (including `ui` folders and token files), a UI the contract has no `ui` section for, CI that now runs scripts `verify.full` does not, or a new e2e tool, mutation tool or docs folder the contract ignores.
 3. Report each drift with a proposed fix. Apply the fixes with `contract.py write` only after the user confirms, adding `--in-repo` when the contract you audited is the committed one: without it the fix lands in a new private file that replaces the committed one on this machine only. Without a user, change nothing and report.
 4. End with the readiness report.
 
