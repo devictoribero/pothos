@@ -202,6 +202,18 @@ class ContractTest(unittest.TestCase):
         self.assertIn("run.apps[0].ui: unknown field 'extra'", run(["validate"], self.repo).stdout)
         self.assertIn("run.apps[0].ui.tokens[0]: path 'missing.css' does not exist", run(["validate", "--strict"], self.repo).stdout)
 
+    def test_screens_and_the_capture_doc_must_exist(self):
+        os.makedirs(os.path.join(self.repo, "features", "home", "screens"))
+        self.write({"version": 1, "verify": {"full": "x"}, "ui": {"screens": ["features/*/screens", "old/screens"]},
+                    "run": {"capture": {"command": "x", "doc": "docs/shots.md"},
+                            "apps": [{"name": "web", "path": ".", "capture": {"command": "x", "doc": "docs/web.md"}, "ui": {"screens": ["old/**/_layout.tsx"]}}]}})
+        out = run(["validate", "--strict"], self.repo).stdout
+        self.assertIn("ui.screens[1]: path 'old/screens' does not exist", out)
+        self.assertIn("run.capture.doc: path 'docs/shots.md' does not exist", out)
+        self.assertIn("run.apps[0].capture.doc: path 'docs/web.md' does not exist", out)
+        self.assertIn("run.apps[0].ui.screens[0]: path 'old' does not exist", out)
+        self.assertNotIn("features", out)
+
     def test_remote_key_edge_cases(self):
         sys.path.insert(0, os.path.dirname(SCRIPT))
         import contract

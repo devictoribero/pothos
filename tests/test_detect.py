@@ -142,7 +142,61 @@ class DetectTest(unittest.TestCase):
 
     def test_ui_facts_are_empty_without_ui(self):
         self.assertEqual(detect(self.repo)["ui"], {"component_folders": [], "token_files": [], "icon_packages": [],
-                                                   "storybook_config": [], "preview_scripts": []})
+                                                   "storybook_config": [], "preview_scripts": [], "screens": [], "locales": []})
+        self.assertEqual(detect(self.repo)["capture_scripts"], [])
+
+    def test_a_mobile_app_gets_candidates_for_screens_copy_and_capture(self):
+        self.write("pnpm-lock.yaml", "")
+        self.write("pnpm-workspace.yaml", "packages:\n  - 'apps/*'\n")
+        self.write("package.json", '{"scripts": {}}')
+        self.write("apps/mobile/package.json", json.dumps({"name": "@acme/mobile", "scripts": {"screenshot": "node scripts/capture.js"},
+                                                           "dependencies": {"expo": "1", "expo-router": "1"}}))
+        for path in ("features/pet/screens/PetScreen.tsx", "features/home/screens/HomeScreen.tsx", "app/_layout.tsx",
+                     "app/(tabs)/_layout.tsx", "i18n/locales/es.ts", "i18n/locales/ca.ts", "i18n/locales/index.ts"):
+            self.write(f"apps/mobile/{path}", "")
+        report = detect(self.repo)
+        self.assertEqual(report["ui"]["screens"], ["apps/mobile/features/*/screens", "apps/mobile/app/**/_layout.tsx"])
+        self.assertEqual(report["ui"]["locales"], [{"path": "apps/mobile/i18n/locales", "languages": ["ca", "es"]}])
+        self.assertEqual(report["capture_scripts"], [{"command": "pnpm --silent --filter @acme/mobile screenshot", "body": "node scripts/capture.js",
+                                                      "declared_in": "apps/mobile"}])
+
+    def test_screens_are_folders_that_hold_components(self):
+        self.write("package.json", "{}")
+        self.write("src/pages/Home.tsx", "")
+        self.write("src/pages/admin/pages/Users.tsx", "")  # inside another candidate
+        self.write("cypress/pages/login.ts", "")  # page objects
+        self.write("src/__tests__/screens/Fake.tsx", "")
+        self.write("legacy/screens/Old.js", "")
+        self.write("app/_layout.tsx", "")  # not an Expo Router app
+        self.assertEqual(detect(self.repo)["ui"]["screens"], ["legacy/screens", "src/pages"])
+
+    def test_copy_is_a_folder_named_by_language_and_nothing_else(self):
+        self.write("src/db/ui.ts", "")
+        self.write("src/db/es.ts", "")  # one code among other names
+        self.write("src/one/en.json", "")  # one language
+        self.write("src/messages/pt-BR.json", "")
+        self.write("src/messages/en.json", "")
+        self.write("src/messages/en.test.ts", "")
+        self.write("public/locales/en/common.json", "")
+        self.write("public/locales/fr/common.json", "")
+        self.assertEqual(detect(self.repo)["ui"]["locales"], [{"path": "public/locales/{lang}/*.json", "languages": ["en", "fr"]},
+                                                              {"path": "src/messages", "languages": ["en", "pt-BR"]}])
+
+    def test_a_capture_command_keeps_the_package_managers_header_out_of_its_output(self):
+        root = {"workspaces": ["apps/*"], "scripts": {"screenshots": "node shots.js", "screenshot:ci": "x"}}
+        self.write("package.json", json.dumps(root))
+        self.write("apps/web/package.json", json.dumps({"name": "web", "scripts": {"screenshot": "node shots.js"}}))
+        commands = lambda: [c["command"] for c in detect(self.repo)["capture_scripts"]]
+        self.assertEqual(commands(), ["npm run --silent screenshots --", "npm run --silent screenshot --workspace apps/web --"])
+        for lockfile, expected in (("bun.lock", ["bun run --silent screenshots", "bun run --silent --cwd apps/web screenshot"]),
+                                   ("yarn.lock", ["yarn --silent screenshots", "yarn --silent --cwd apps/web screenshot"]),
+                                   ("pnpm-lock.yaml", ["pnpm --silent run screenshots", "pnpm --silent --filter web screenshot"])):
+            with self.subTest(lockfile=lockfile):
+                self.write(lockfile, "")
+                self.assertEqual(commands(), expected)
+        os.remove(os.path.join(self.repo, "pnpm-lock.yaml"))
+        self.write("package.json", json.dumps({**root, "packageManager": "yarn@4.1.0"}))
+        self.assertEqual(commands(), ["yarn screenshots", "yarn workspace web screenshot"])
 
     def test_a_committed_contract_counts_as_existing(self):
         os.environ["POTHOS_HOME"] = os.path.join(self.tmp.name, "pothos-home")
@@ -191,6 +245,18 @@ class DetectTest(unittest.TestCase):
             with self.subTest(verify=verify):
                 self.contract({"version": 1, "verify": verify})
                 self.assertEqual(detect(self.repo)["contract_drift"], [])
+
+    def test_a_screen_or_copy_pattern_that_matches_nothing_is_drift(self):
+        self.write("apps/mobile/features/pet/screens/PetScreen.tsx", "")
+        self.write("apps/mobile/android/res/values-es/strings.xml", "")
+        ui = {"screens": ["apps/mobile/features/*/screens", "apps/mobile/features/*/pages"],
+              "locales": ["apps/mobile/android/res/values-{lang}/strings.xml", "apps/mobile/i18n/{lang}/*.json", "gone"]}
+        self.contract({"version": 1, "verify": {"full": "x"}, "ui": {"screens": ["src/*/screens"]},
+                       "run": {"apps": [{"name": "mobile", "path": "apps/mobile", "ui": ui}]}})
+        drift = detect(self.repo)["contract_drift"]
+        self.assertEqual([(d["field"], d["contract"], d["proposed"]) for d in drift],
+                         [("ui.screens[0]", "src/*/screens", None), ("run.apps[0].ui.screens[1]", "apps/mobile/features/*/pages", None),
+                          ("run.apps[0].ui.locales[1]", "apps/mobile/i18n/{lang}/*.json", None)])
 
     def test_in_repo_compares_the_committed_contract_behind_a_private_one(self):
         self.write("package.json", json.dumps({"scripts": {"check:fast": "c"}}))
