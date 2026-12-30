@@ -29,7 +29,9 @@ Exit codes: 0 ok, 1 at least one entry failed or the run could not classify (the
 2 no contract, 3 nothing to do (no package.json, or every package excluded), 4 another run holds the lock,
 64 usage. Standard library only.
 """
+import contextlib
 import datetime
+import fcntl
 import fnmatch
 import glob
 import hashlib
@@ -287,6 +289,21 @@ def binary(name):
     return os.environ.get("POTHOS_" + name.upper()) or name
 
 
+def npm_failure(done, error, fallback):
+    """Why an npm call failed. With --json npm explains itself on stdout; the last line of stderr is only the path of
+    its debug log."""
+    if done is None:
+        return error
+    try:
+        said = json.loads(done.stdout)["error"]
+        if said.get("summary"):
+            return f"{said.get('code')}: {said['summary']}"
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    lines = [line for line in done.stderr.splitlines() if line.strip() and "A complete log of this run" not in line]
+    return lines[-1] if lines else fallback
+
+
 def run(args, cwd, timeout=120):
     try:
         done = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
@@ -299,7 +316,7 @@ def registry(name, root):
     """Published versions with dates, the deprecation message and the peer ranges of the latest version."""
     done, error = run([binary("npm"), "view", name, "time", "deprecated", "dist-tags.latest", "--json"], root)
     if done is None or done.returncode != 0:
-        return None, (error or done.stderr.strip() or f"npm view {name} failed").splitlines()[-1]
+        return None, npm_failure(done, error, f"npm view {name} failed")
     try:
         data = json.loads(done.stdout or "{}")
     except ValueError:
@@ -671,6 +688,18 @@ def environment(root, pm):
     return env
 
 
+@contextlib.contextmanager
+def one_writer(path):
+    """Hold the record's folder while one entry changes: attempts run in parallel, and two updates that read the same
+    record would leave only the second one's entry. The system drops the hold when the process ends."""
+    folder = os.open(os.path.dirname(path), os.O_RDONLY)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(folder)
+
+
 def save(path, record):
     """Write the record atomically and point `latest` (next to it) at it, so evals and the next run find it by name."""
     tmp = path + ".tmp"
@@ -767,6 +796,9 @@ def _plan(root, data, pkg, entries, settings, today):
             entry.update(status="failed", reason=entry.pop("failure"))
             failed = True
             continue
+        if entry["target"] is None and entry["driver"] == "eol":
+            entry.update(status="skipped", reason="deprecated", note=f"no newer version to move to; {entry['deprecated']}")
+            continue
         if entry["target"] is None:
             entry.update(status="skipped", reason="up-to-date" if entry["line"] == "current" or "already installed" in (entry["target_why"] or "")
                          else "no-safe-target", note=entry["target_why"])
@@ -802,7 +834,7 @@ def _plan(root, data, pkg, entries, settings, today):
 def entry_line(entry):
     name = entry["name"]
     if entry["status"] == "failed":
-        return f"{name}: failed, {entry['reason']}"
+        return f"{name}: failed, {entry.get('note') or entry['reason']}"
     if entry["status"] == "skipped":
         extra = f" ({entry['note']})" if entry.get("note") and entry["reason"] not in ("held", "decided") else ""
         if entry["reason"] == "existing-pr":
@@ -845,10 +877,16 @@ def summary_text(record):
 
 
 def update(path, entry_id, status, note, pr, sets):
-    record = read_json(path)
-    if record is None:
+    path = os.path.realpath(path)  # `latest` is a link: saving under its name would replace it and lose the update
+    if read_json(path) is None:
         print(f"no record at {path}", file=sys.stderr)
         return USAGE
+    with one_writer(path):
+        return change_entry(path, entry_id, status, note, pr, sets)
+
+
+def change_entry(path, entry_id, status, note, pr, sets):
+    record = read_json(path)
     entry = record["entries"].get(entry_id)
     if entry is None:
         print(f"no entry {entry_id} in {path}", file=sys.stderr)
