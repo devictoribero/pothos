@@ -14,6 +14,7 @@ GUARD = os.path.join(ROOT, "plugins", "pothos", "shared", "merge_guard.py")
 sys.path.insert(0, SCRIPTS)
 import demo  # noqa: E402
 import demolib  # noqa: E402
+from ports import free_port  # noqa: E402
 
 # A recorder of the repository's own: it leaves what the take format asks for, and can be told to misbehave.
 RECORDER = r'''
@@ -74,12 +75,6 @@ def read(path):
         return fh.read()
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def listening(port):
     with socket.socket() as s:
         return s.connect_ex(("127.0.0.1", port)) == 0
@@ -133,13 +128,18 @@ class DemoTest(unittest.TestCase):
         return subprocess.run([sys.executable, SCRIPT, *args], cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=timeout)
 
+    def ok(self, *args):
+        """Runs a command that has to work, and shows what it said when it does not."""
+        result = self.run_script(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def behave(self, how):
         with open(os.path.join(self.repo, "behaviour"), "w") as fh:
             fh.write(how)
 
     def approved(self, **changes):
         self.script(**changes)
-        self.assertEqual(self.run_script("approve", "orders-by-region", "--quote", YES).returncode, 0)
+        self.ok("approve", "orders-by-region", "--quote", YES)
 
     def lint(self, **changes):
         self.script(**changes)
@@ -213,7 +213,7 @@ class DemoTest(unittest.TestCase):
         result = self.run_script("approve", "orders-by-region")
         self.assertEqual(result.returncode, 64)
         self.assertFalse(os.path.exists(os.path.join(self.folder, "approved.json")))
-        self.assertEqual(self.run_script("approve", "orders-by-region", "--quote", YES).returncode, 0)
+        self.ok("approve", "orders-by-region", "--quote", YES)
         self.assertEqual(json.loads(read(os.path.join(self.folder, "approved.json")))["quote"], YES)
 
     def test_approval_follows_what_is_said_not_the_actions(self):
@@ -236,7 +236,7 @@ class DemoTest(unittest.TestCase):
         with open(stage, "w") as fh:
             fh.write("// SAMPLE data; saving writes nothing.\nexport const a = 1;\n")
         self.run_script("approve", "orders-by-region", "--quote", YES)
-        self.assertEqual(self.run_script("record", "orders-by-region").returncode, 0)
+        self.ok("record", "orders-by-region")
         with open(stage, "w") as fh:
             fh.write("// SAMPLE data; saving writes nothing.\nexport const a = 2;\n")
         self.assertIn("Approved as it stands.", self.shown())
@@ -327,7 +327,7 @@ class DemoTest(unittest.TestCase):
     def test_the_app_it_started_is_stopped_after_the_run(self):
         self.approved()
         self.contract(demo={})
-        self.assertEqual(self.run_script("record", "orders-by-region").returncode, 0)
+        self.ok("record", "orders-by-region")
         self.assertFalse(listening(self.port))
 
     def test_only_the_newest_two_takes_are_kept_and_an_interrupted_one_is_cleared(self):
@@ -335,7 +335,7 @@ class DemoTest(unittest.TestCase):
         self.contract(demo={})
         os.makedirs(os.path.join(self.folder, "takes", "007", "frames"))
         for _ in range(3):
-            self.assertEqual(self.run_script("record", "orders-by-region").returncode, 0)
+            self.ok("record", "orders-by-region")
         self.assertEqual(sorted(os.listdir(os.path.join(self.folder, "takes"))), ["002", "003"])
 
     def test_a_failing_recorder_is_not_tried_again(self):
@@ -450,7 +450,7 @@ class DemoTest(unittest.TestCase):
     def test_compose_refuses_a_narration_nobody_approved(self):
         self.approved()
         self.contract(demo={})
-        self.assertEqual(self.run_script("record", "orders-by-region").returncode, 0)
+        self.ok("record", "orders-by-region")
         self.script(steps=[DEMO["steps"][0], {**DEMO["steps"][1], "say": "Reworded after the approval."}])
         result = self.run_script("compose", "orders-by-region")
         self.assertEqual(result.returncode, 3)
@@ -463,7 +463,7 @@ class DemoTest(unittest.TestCase):
     def test_compose_asks_for_a_new_take_when_the_screen_changed(self):
         self.approved()
         self.contract(demo={})
-        self.assertEqual(self.run_script("record", "orders-by-region").returncode, 0)
+        self.ok("record", "orders-by-region")
         for change in ({"steps": [DEMO["steps"][0], {**DEMO["steps"][1], "id": "choose"}]},
                        {"steps": [DEMO["steps"][0], {**DEMO["steps"][1], "do": [{"press": "#another"}]}]},
                        {"start": {"path": "/elsewhere"}}):
@@ -475,7 +475,7 @@ class DemoTest(unittest.TestCase):
     def test_a_take_in_another_format_is_refused(self):
         self.approved()
         self.contract(demo={})
-        self.assertEqual(self.run_script("record", "orders-by-region").returncode, 0)
+        self.ok("record", "orders-by-region")
         marks = os.path.join(self.folder, "takes", "001", "marks.json")
         with open(marks, "w") as fh:
             json.dump({"steps": [{"id": "intro", "start": 0}, {"id": "pick", "start": 1}]}, fh)
