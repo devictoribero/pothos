@@ -4,7 +4,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "plugins", "pothos", "skills", "update-dependencies", "scripts")
@@ -37,7 +39,7 @@ with open(os.path.join(d, "npm.log"), "a") as fh:
     fh.write(" ".join(args) + "\n")
 if args[:1] == ["--version"]:
     print("10.0.0"); sys.exit(0)
-if os.path.exists(os.path.join(d, "registry-down")):
+if args[:1] == ["view"] and os.path.exists(os.path.join(d, "registry-down")):
     print("npm ERR! network request failed", file=sys.stderr); sys.exit(1)
 if args[:1] == ["view"]:
     reg = json.load(open(os.path.join(d, "registry.json")))
@@ -231,6 +233,14 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(deps.apply_policy({"name": "swiper", "target": "14.0.0", "driver": "drift-safe"}, [], decisions,
                                            datetime.date(2027, 1, 1), None)[0], None)
 
+    def test_npm_is_asked_about_several_packages_at_once(self):
+        # Every call waits for the other two, so asking one after another breaks the barrier.
+        together = threading.Barrier(3)
+        entries = {n: {"name": n, "installed": "1.0.0", "selected": True, "excluded": False, "runtime": True} for n in ("a", "b", "c")}
+        with mock.patch.object(deps, "registry", side_effect=lambda name, root: (None, together.wait(timeout=10))) as registry:
+            deps.fetch_ahead(entries, {}, TODAY, deps.DEFAULTS, "")
+        self.assertEqual(registry.call_count, 3)
+
     def test_reconciliation(self):
         pulls = [{"number": 12, "title": "bump vite", "root": "vite", "target": "5.4.0"},
                  {"number": 13, "title": "Upgrade lodash by hand", "root": None, "target": None}]
@@ -391,6 +401,13 @@ class RepoTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("advisories unknown", record["entries"]["lodash"]["reason"])
         self.assertIn("audit endpoint unreachable", record["sources"]["audit"]["error"])
+        self.assertNotIn("view", read(os.path.join(self.fake, "npm.log")), "nothing can be classified, so npm is not asked")
+
+    def test_npm_is_asked_once_per_package_and_target(self):
+        _, record = self.plan()
+        views = [line for line in read(os.path.join(self.fake, "npm.log")).splitlines() if line.startswith("view")]
+        self.assertEqual(len(views), len(set(views)))
+        self.assertEqual(len(views), sum(1 + bool(e["target"]) for e in record["entries"].values()))
 
     def test_an_audit_that_answers_with_an_error_is_not_a_clean_audit(self):
         npm = {"message": "request to https://registry.npmjs.org/-/npm/v1/security/audits/quick failed", "error": {"summary": "", "detail": ""}}

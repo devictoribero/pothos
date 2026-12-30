@@ -33,6 +33,7 @@ import contextlib
 import datetime
 import fcntl
 import fnmatch
+import functools
 import glob
 import hashlib
 import json
@@ -40,6 +41,7 @@ import os
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 SHARED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "shared")
 sys.path.insert(0, os.path.realpath(SHARED))
@@ -370,6 +372,7 @@ def run(args, cwd, timeout=120):
     return done, None
 
 
+@functools.lru_cache(maxsize=None)
 def registry(name, root):
     """Published versions with dates, the deprecation message and the peer ranges of the latest version."""
     done, error = run([binary("npm"), "view", name, "time", "versions", "deprecated", "dist-tags.latest", "--json"], root)
@@ -390,6 +393,7 @@ def registry(name, root):
     return {"versions": versions, "deprecated": data.get("deprecated") or None, "latest": data.get("dist-tags.latest")}, None
 
 
+@functools.lru_cache(maxsize=None)
 def peers(name, version, root):
     done, error = run([binary("npm"), "view", f"{name}@{version}", "peerDependencies", "--json"], root)
     if done is None or done.returncode != 0:
@@ -871,6 +875,20 @@ def plan(root, data, only, today):
         release_lock(root)
 
 
+def fetch_ahead(entries, audit, today, settings, root):
+    """Ask npm about every package at once. A call takes about half a second, two per package, and one after another they
+    are nearly all the time a plan takes. The answers stay cached, so the loop that classifies reads them in order."""
+    def ask(entry):
+        reg, _ = registry(entry["name"], root)
+        target = classify(entry, reg, audit, today, settings)["target"] if reg else None
+        if target:
+            peers(entry["name"], target, root)
+
+    wanted = [e for e in entries.values() if e["selected"] and not e["excluded"] and e["installed"]]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(ask, wanted))
+
+
 def _plan(root, data, pkg, entries, settings, today):
     pm = package_manager(root)
     record = {"date": iso(today), "repository": contract.key_for(root, "deps"), "settings": settings, "environment": environment(root, pm),
@@ -893,6 +911,8 @@ def _plan(root, data, pkg, entries, settings, today):
     record["sources"]["pull_requests"] = {"label": settings["label"], "error": gh_error, "count": len({p["number"] for p in pulls or []})}
     record["open_pull_requests"] = pulls or []
     scripts = pkg.get("scripts") or {}
+    if audit is not None:
+        fetch_ahead(entries, audit, today, settings, root)
     failed = False
     for name, entry in entries.items():
         entry.update({"status": "candidate", "reason": None, "gates": gates_for(name, settings["gates"]), "peers": None,
@@ -908,13 +928,13 @@ def _plan(root, data, pkg, entries, settings, today):
             entry.update(status="failed", reason="installed version unknown: not under node_modules")
             failed = True
             continue
+        if audit is None:
+            entry.update(status="failed", reason=f"advisories unknown: {audit_error}")
+            failed = True
+            continue
         reg, error = registry(name, root)
         if reg is None:
             entry.update(status="failed", reason=f"registry data missing: {error}")
-            failed = True
-            continue
-        if audit is None:
-            entry.update(status="failed", reason=f"advisories unknown: {audit_error}")
             failed = True
             continue
         entry.update(classify(entry, reg, audit, today, settings))
