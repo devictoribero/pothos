@@ -7,11 +7,13 @@ Usage:
   deps.py plan     [--only PKG ...] [--repo DIR] [--today YYYY-MM-DD]
                                         inventory every direct dependency, classify it and write the run record;
                                         prints the record path and one line per entry
-  deps.py impact   PKG [--repo DIR]     the files that import PKG (anchored) and the test files that import them
+  deps.py impact   PKG [--repo DIR]     the files that import PKG (anchored), the names they take from it and the test
+                                        files that import them
   deps.py update   RECORD ID --status STATUS [--note TEXT] [--pr URL] [--set KEY=VALUE ...]
                                         record what happened to one entry (applied, in-progress, verified,
                                         failed, pr-opened, reported, superseded)
-  deps.py summary  RECORD               one line per entry, holds and decisions reported once
+  deps.py summary  RECORD               one line per entry, with the imported names, tests and gates of what is still in
+                                        progress, the install command of every candidate, holds and decisions once
   deps.py unlock   [--repo DIR]         remove a stale lock left by a run that died
 
 Facts come from the npm registry (`npm view`), the package manager's audit (`npm audit --json` or
@@ -305,8 +307,8 @@ def inventory(root, only=None, exclude=None):
             continue
         for section in ("dependencies", "devDependencies", "optionalDependencies"):
             for name, spec in sorted((data.get(section) or {}).items()):
-                if not isinstance(spec, str) or spec.startswith(("workspace:", "file:", "link:", "git", "http", "github:")):
-                    continue
+                if not isinstance(spec, str) or spec.startswith(("workspace:", "file:", "link:", "git", "http", "github:", "npm:")):
+                    continue  # npm: is an alias: the registry and the install line would answer for another package
                 version, where = installed_version(root, folder, name)
                 entry = entries.setdefault(name, {"name": name, "declared": [], "installed": version, "installed_at": where,
                                                    "runtime": False, "selected": not only or name in only,
@@ -607,11 +609,33 @@ def source_files(root):
                 yield os.path.join(base, file)
 
 
+def imported_names(name, text):
+    """The names a file takes from a package, to look for in its changelog. `{ a as b }` gives a. A default or namespace
+    import gives the members read from it (`_.debounce` gives debounce), or `default` when there are none. A deep import
+    gives its path inside the package."""
+    text = re.sub(r"/\*.*?\*/|//[^\n'\"`]*$", "", text, flags=re.S | re.M)
+    spec = r"""['"]""" + re.escape(name) + r"""(/[^'"]+)?['"]"""
+    found = {deep.strip("/") for deep in re.findall(r"(?:\bfrom\s*|\bimport\s*|\brequire\(\s*|\bimport\(\s*)" + spec, text) if deep}
+    clauses = re.findall(r"\b(?:import|export)\b\s*((?:(?!\b(?:import|export)\b)[\w\s{},*$])*?)\s*\bfrom\s*" + spec, text)
+    clauses += re.findall(r"\b(?:const|let|var)\s+([\w\s{},:$]+?)\s*=\s*(?:await\s+)?(?:require|import)\(\s*" + spec, text)
+    for clause, deep in clauses:
+        braces = "".join(re.findall(r"\{(.*?)\}", clause, re.S))
+        named = [re.split(r"\s+as\s+|\s*:\s*", re.sub(r"^type\s+", "", part.strip()))[0] for part in braces.split(",")]
+        found |= {n for n in named if n}
+        for part in re.sub(r"\{.*?\}", "", clause, flags=re.S).split(","):
+            binding = part.split()[-1] if part.split() else "type"
+            if binding == "type":
+                continue
+            members = set(re.findall(r"(?<![\w$.])" + re.escape(binding) + r"\.([A-Za-z_$][\w$]*)", text))
+            found |= members or ({"default"} if not deep else set())
+    return found
+
+
 def impact(root, name, scripts=None):
-    """Files importing the package through an anchored specifier, the test files among them or importing them, and
-    the radius bucket. Tooling configured by a file is wide whatever imports say."""
+    """Files importing the package through an anchored specifier, the names they take from it, the test files among them
+    or importing them, and the radius bucket. Tooling configured by a file is wide whatever imports say."""
     pattern = re.compile(r"""(?:from\s*|import\s*|require\(\s*|import\(\s*)['"]""" + re.escape(name) + r"""(?:['"]|/)""")
-    importers, tests = [], set()
+    importers, tests, symbols = [], set(), set()
     for path in source_files(root):
         try:
             with open(path, encoding="utf-8", errors="replace") as fh:
@@ -621,6 +645,7 @@ def impact(root, name, scripts=None):
         if pattern.search(text):
             rel = os.path.relpath(path, root)
             importers.append(rel)
+            symbols |= imported_names(name, text)
             if any(marker in "/" + rel for marker in TEST_MARKERS):
                 tests.add(rel)
     stems = {os.path.splitext(os.path.basename(p))[0] for p in importers}
@@ -639,7 +664,7 @@ def impact(root, name, scripts=None):
     surface = config_surface(root, name, scripts or {})
     count = len([p for p in importers if p not in tests])
     bucket = "wide" if surface or count >= 4 else RADIUS[count]
-    return {"importers": sorted(importers), "tests": sorted(tests), "count": count, "radius": bucket,
+    return {"importers": sorted(importers), "tests": sorted(tests), "symbols": sorted(symbols), "count": count, "radius": bucket,
             "why": surface or f"{count} importing file(s)"}
 
 
@@ -1003,6 +1028,34 @@ def entry_line(entry):
     return f"{name}: {entry['status']}{pr}, {entry.get('driver')}{reach}{line}{target}{radius}{flags}{note}"
 
 
+def working_lines(entry):
+    """What the steps after the plan need about one entry: the names to look for in the changelog, the tests to run
+    first and the contract's gates."""
+    found = entry.get("impact") or {}
+    out = []
+    for label, values in (("imports", found.get("symbols")), ("tests", found.get("tests")), ("gates", entry.get("gates"))):
+        if values:
+            more = f" and {len(values) - 12} more (deps.py impact {entry['name']})" if len(values) > 12 else ""
+            out.append(f"  {label}: {', '.join(values[:12])}{more}")
+    return out
+
+
+def install_lines(record):
+    """One command per workspace that installs every remaining candidate at its target. npm and pnpm keep each package
+    in the section that declares it. No scripts: a gate that misses a binary says which package needs them."""
+    folders = {}
+    for entry in sorted(record["entries"].values(), key=lambda e: e["name"]):
+        if entry["status"] == "candidate" and entry.get("target"):
+            for folder in sorted({d["package"] for d in entry["declared"]}):
+                folders.setdefault(folder, []).append(f"{entry['name']}@{entry['target']}")
+    pm, lines = (record.get("environment") or {}).get("package_manager"), []
+    for folder, packages in sorted(folders.items()):
+        where = "" if folder == "." else f" --filter ./{folder}" if pm == "pnpm" else f" -w {folder}"
+        verb = f"pnpm{where} add --ignore-workspace-root-check" if pm == "pnpm" else f"npm install{where}"
+        lines.append(f"install: {verb} --ignore-scripts {' '.join(packages)}")
+    return lines
+
+
 def summary_text(record):
     lines = []
     if record.get("failure"):
@@ -1013,7 +1066,9 @@ def summary_text(record):
     decided = [e for e in entries if e["status"] == "skipped" and e["reason"] == "decided"]
     excluded = [e["name"] for e in entries if e["status"] == "skipped" and e["reason"] == "excluded"]
     quiet = ("held", "decided", "excluded", "not-selected")
-    lines += [entry_line(e) for e in entries if not (e["status"] == "skipped" and e["reason"] in quiet)]
+    for entry in (e for e in entries if not (e["status"] == "skipped" and e["reason"] in quiet)):
+        lines += [entry_line(entry)] + (working_lines(entry) if entry["status"] in ("candidate", "applied", "in-progress") else [])
+    lines += install_lines(record)
     if excluded:
         lines.append(f"{len(excluded)} excluded by deps.exclude: " + ", ".join(excluded))
     for hold in record.get("holds") or []:

@@ -360,6 +360,41 @@ class RepoTest(unittest.TestCase):
         _, record = self.plan()
         self.assertEqual(record["entries"]["vite"]["gates"], ["npm run build"])
 
+    def test_a_candidate_lists_its_imports_tests_and_gates_until_it_is_settled(self):
+        self.contract({"deps": {"gates": {"^react-dropzone$": "npm run build"}}})
+        self.write("src/drop.tsx", "import { useDropzone as use, type FileError } from 'react-dropzone';\n")
+        result, _ = self.plan("react-dropzone")
+        details = "  imports: FileError, useDropzone\n  tests: src/drop.test.tsx\n  gates: npm run build\n"
+        self.assertIn(details, result.stdout)
+        path = result.stdout.splitlines()[0]
+        self.run_script("update", path, "react-dropzone", "--status", "applied")
+        self.assertIn(details, self.run_script("summary", path).stdout)
+        self.run_script("update", path, "react-dropzone", "--status", "verified")
+        self.assertNotIn("imports:", self.run_script("summary", path).stdout)
+
+    def test_the_install_line_has_every_remaining_candidate(self):
+        result, _ = self.plan()
+        self.assertIn("\ninstall: npm install --ignore-scripts eslint@10.0.0 lodash@4.17.21 react-dropzone@15.0.0 react-select@6.0.0\n", result.stdout)
+        path = result.stdout.splitlines()[0]
+        self.run_script("update", path, "eslint", "--status", "reported")
+        self.assertIn("install: npm install --ignore-scripts lodash@", self.run_script("summary", path).stdout)
+
+    def test_an_alias_is_not_replaced_by_the_package_it_hides(self):
+        self.package({"swiper": "^12.0.0"}, {"eslint": "npm:other-linter@9.0.0"}, {"eslint": "9.0.0"})
+        self.contract({})
+        self.assertIn("\ninstall: npm install --ignore-scripts swiper@14.0.0\n", self.plan()[0].stdout)
+
+    def test_the_install_line_names_the_workspace_the_way_each_package_manager_does(self):
+        entry = {"status": "candidate", "target": "2.0.0"}
+        entries = {"zod": {**entry, "name": "zod", "declared": [{"package": "."}, {"package": "apps/web"}]},
+                   "ms": {**entry, "name": "ms", "declared": [{"package": "apps/web"}]}}
+        npm = deps.install_lines({"environment": {"package_manager": "npm"}, "entries": entries})
+        self.assertEqual(npm, ["install: npm install --ignore-scripts zod@2.0.0",
+                               "install: npm install -w apps/web --ignore-scripts ms@2.0.0 zod@2.0.0"])
+        pnpm = deps.install_lines({"environment": {"package_manager": "pnpm"}, "entries": entries})
+        self.assertEqual(pnpm, ["install: pnpm add --ignore-workspace-root-check --ignore-scripts zod@2.0.0",
+                                "install: pnpm --filter ./apps/web add --ignore-workspace-root-check --ignore-scripts ms@2.0.0 zod@2.0.0"])
+
     def test_only_and_exclude(self):
         self.contract({"deps": {"exclude": ["react*"]}})
         result, record = self.plan()
@@ -608,9 +643,21 @@ class RepoTest(unittest.TestCase):
         self.assertEqual(out["importers"], ["src/drop.tsx"])
         self.assertEqual(out["tests"], ["src/drop.test.tsx"])
         self.assertEqual(out["count"], 1)
+        self.assertEqual(out["symbols"], ["useDropzone"])
         for i in range(4):
             self.write(f"src/more{i}.tsx", "import 'react-dropzone/dist/style.css';\n")
         self.assertEqual(json.loads(self.run_script("impact", "react-dropzone").stdout)["radius"], "wide")
+
+    def test_the_imported_names_are_what_to_look_for_in_a_changelog(self):
+        for name, text, expected in (
+                ("react", "import React, { useState as s, type FC } from 'react';\nReact.memo(App);", ["FC", "memo", "useState"]),
+                ("zod", "import {\n  z, // the schema builder\n  type ZodType,\n} from 'zod';", ["ZodType", "z"]),
+                ("lodash", "const _ = require('lodash');\n_.debounce(save);", ["debounce"]),
+                ("dayjs", "import dayjs from 'dayjs'\nimport utc from 'dayjs/plugin/utc'\ndayjs()", ["default", "plugin/utc"]),
+                ("x", "const { a, b: c } = await import('x');", ["a", "b"]),
+                ("zod", "export { local }\nimport { z } from 'zod'", ["z"]),
+                ("vite", "import { defineConfig } from 'vitest/config';", [])):
+            self.assertEqual(sorted(deps.imported_names(name, text)), expected, text)
 
     def test_workspaces_are_inventoried_with_their_own_installed_versions(self):
         self.json(os.path.join(self.repo, "package.json"), {"name": "mono", "workspaces": ["apps/*"], "devDependencies": {"eslint": "^9.0.0"}})
