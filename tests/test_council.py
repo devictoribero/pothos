@@ -139,6 +139,33 @@ class CouncilTest(unittest.TestCase):
         self.assertIn("not a file", self.open(brief=BRIEF.replace("src/purge.py:1-3", "src/missing.py")).stdout)
         self.assertIn("Lean:", self.open(brief=BRIEF.replace("Lean: import", "Lean: whatever")).stdout)
 
+    def test_no_option_is_dropped_or_cut(self):
+        spaced = self.open(brief=BRIEF.replace("## Stakes", "- event bus: PetManagement publishes the deletion.\n## Stakes"))
+        self.assertEqual(spaced.returncode, 1)
+        self.assertIn("option key `event bus` must be one lowercase word", spaced.stdout)
+        self.assertIn("`- wait` is not `- <key>: <what it is>`", self.open(brief=BRIEF.replace("## Stakes", "- wait\n## Stakes")).stdout)
+        wrapped = BRIEF.replace("- import: Identity imports the pet repository directly.",
+                                "- import: Identity imports the pet repository\n  directly,\n  - cost: one more cycle.")
+        options = dict(self.meta(self.folder(self.open(brief=wrapped)))["options"])
+        self.assertEqual(options["import"], "Identity imports the pet repository directly, - cost: one more cycle.")
+        self.assertEqual(sorted(options), ["import", "nothing", "port"])
+
+    def test_no_source_is_dropped_in_silence(self):
+        def sources(*lines):
+            return self.open(brief=BRIEF.replace("- src/purge.py:1-3", "\n".join(lines)), slug=f"s{len(lines[0])}")
+        noted = sources("- src/purge.py:1-3 (what purges)", "- src/other.py")
+        self.assertEqual(self.meta(self.folder(noted))["sources"], ["src/purge.py", "src/other.py"])
+        self.assertIn("`- src/purge.py, the whole file` is not", sources("- src/purge.py, the whole file", "- src/other.py").stdout)
+        self.assertIn("src/purge.py has 3 lines, none of them in 50-60", sources("- src/purge.py:50-60", "- src/other.py").stdout)
+
+    def test_what_the_line_cap_leaves_out_is_said_and_can_be_cited(self):
+        self.put("src/big.py", "x = 1\n" * 450)
+        result = self.open(brief=BRIEF.replace("- src/purge.py:1-3", "- src/big.py\n- src/other.py"))
+        self.assertIn("cut at 400 lines, so no advisor was handed src/big.py:401-450, src/other.py:1-1", result.stdout)
+        folder = self.folder(result)
+        beyond = answer(evidence=['- src/other.py:1 "from pets import Pet"', '- src/big.py:2 "x = 1 x = 1 x = 1"'])
+        self.assertEqual(self.run_script("answer", folder, "reframer", stdin=beyond).stdout.strip(), "stored")
+
     def test_brief_names_a_decision_record_that_exists_or_says_none_found(self):
         missing = BRIEF.replace("- docs/decisions/0001-contexts.md", "- docs/decisions/9999.md")
         self.assertIn("Recorded decisions", self.open(brief=missing).stdout)
@@ -305,6 +332,17 @@ class CouncilTest(unittest.TestCase):
         folder = self.finished_full(picks={"skeptic": "import"})
         self.assertIn("Dissent", self.run_script("verdict", folder, stdin=verdict()).stdout)
         named = verdict(dissent="The skeptic: the port is one more thing to keep in step.")
+        self.assertEqual(self.run_script("verdict", folder, stdin=named).stdout.strip(), "stored")
+
+    def test_the_dissent_names_a_seat_that_picked_something_else(self):
+        folder = self.finished_full(picks={"skeptic": "import"})
+        wrong = self.run_script("verdict", folder, stdin=verdict(dissent="The operator disagrees."))
+        self.assertIn("a seat that picked something else: skeptic", wrong.stdout)
+
+    def test_a_verdict_against_every_seat_needs_a_dissent(self):
+        folder = self.finished_full()
+        self.assertIn("Dissent", self.run_script("verdict", folder, stdin=verdict(recommendation="import")).stdout)
+        named = verdict(recommendation="import", dissent="The precedent seat: the record forbids it.")
         self.assertEqual(self.run_script("verdict", folder, stdin=named).stdout.strip(), "stored")
 
     def test_decide_after_is_an_allowed_outcome(self):
