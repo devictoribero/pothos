@@ -25,7 +25,7 @@ PLUGIN = os.path.dirname(HERE)
 # path, so everything the contract says would be lost. Above LIMIT, build() gives these parts in their short form, one
 # more at a time in this order, until the context fits; each names the contract field, the file or the skill that has the rest.
 LIMIT = 9900
-SHORTENABLE = ["app_ui", "mutation", "apps", "ui", "environments", "fallback", "paths", "artifacts", "domain", "tracker", "labels"]
+SHORTENABLE = ["app_ui", "mutation", "apps", "ui", "environments", "paths", "artifacts", "domain", "tracker", "labels"]
 ROLES = ["needs-triage", "needs-info", "ready-for-agent", "ready-for-human", "wontfix"]
 COMPETING_SKILLS = ("grill-with-docs, to-spec, to-tickets, wayfinder, triage, implement, implement-spec, code-review, pr, "
                     "verify, evidence, tend")
@@ -174,21 +174,18 @@ SKILLS_THAT_EDIT = "`implement`, `tdd`, `implement-spec`'s implementers, `protot
 CLAUDE_MD_WINS = "A command this repository's CLAUDE.md names for working wins."
 
 
-def fast_check_lines(pick, short=()):
+def fast_check_lines(pick):
     """Tier 1: the command the repository names, or the per-package fallback, with the rules of the edit loop."""
     if pick["command"]:
         lines = [f"**Fast check: `{pick['command']}`**, because {pick['why']}. {CLAUDE_MD_WINS}"]
         if pick.get("drift"):
             lines.append(f"The contract's `verify.fast` (`{pick['drift']}`) is stale; `/pothos:plant audit` updates it.")
     elif pick["fallback"]:
-        lines = [f"**Fast check: fallback**: no root `check:fast` script, no `verify.fast`. {CLAUDE_MD_WINS}"]
-        if "fallback" in short:
-            lines.append("Per package with a changed code file, its lint on those files, its unit tests and its type-check, all "
-                         f"of them even after one fails: `python3 \"{os.path.join(HERE, 'fast_check.py')}\"` prints the commands.")
-        else:
-            lines += fast_check.fallback_lines(pick["fallback"])
-        lines.append("Your final message says in one line which fallback you ran and that a root `check:fast` script would "
-                     "replace it; never add the script or a ticket yourself.")
+        command = f"python3 \"{os.path.join(HERE, 'fast_check.py')}\" run"
+        lines = [f"**Fast check: `{command}`**, the fallback, because there is no root `check:fast` script and no `verify.fast`. "
+                 f"{CLAUDE_MD_WINS} It runs the lint, unit tests and type-check of each package with a changed code file.",
+                 "Your final message says which fallback you ran and that a root `check:fast` script would replace it; never "
+                 "add the script or a ticket yourself."]
     else:
         lines = ["**Fast check: none**: no `check:fast`, no `verify.fast`, no lint, unit test or type-check script. "
                  f"{CLAUDE_MD_WINS} Otherwise run the gate before each commit, say so in your final message, and never "
@@ -256,7 +253,7 @@ def verify_section(data, start, short=()):
     pick = fast_check.discover(contract.repo_root(start), data)
     intro = ("### Verification\n\nTwo tiers. Every skill step that edits a source file (" + SKILLS_THAT_EDIT +
              ") runs the fast check after each source file it finishes; a push runs the gate once.")
-    return "\n\n".join([intro, "\n".join(fast_check_lines(pick, short)), "\n".join(gate_lines(verify, short))])
+    return "\n\n".join([intro, "\n".join(fast_check_lines(pick)), "\n".join(gate_lines(verify, short))])
 
 
 SCREENSHOTS = {
