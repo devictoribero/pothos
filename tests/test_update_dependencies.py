@@ -190,6 +190,15 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(deps.reconcile({"name": "lodash", "target": "4.17.21"}, pulls), ("overlaps-person", 13))
         self.assertEqual(deps.reconcile({"name": "zod", "target": "4.0.0"}, pulls), (None, None))
 
+    def test_a_title_overlaps_only_on_the_whole_package_name(self):
+        def overlaps(name, title):
+            return deps.reconcile({"name": name, "target": "1.0.0"}, [{"number": 7, "title": title, "root": None}])[0] == "overlaps-person"
+        self.assertFalse(overlaps("react", "Bump react-dropzone to 15"))
+        self.assertFalse(overlaps("react", "Bump @types/react to 19"))
+        self.assertFalse(overlaps("lodash", "Drop lodash.merge"))
+        self.assertTrue(overlaps("react", "Bump react, react-dom to 19."))
+        self.assertTrue(overlaps("@types/node", "Bump @types/node to 22"))
+
 
 class RepoTest(unittest.TestCase):
     """deps.py against a repository on disk, with stand-ins for npm and gh."""
@@ -355,6 +364,26 @@ class RepoTest(unittest.TestCase):
         self.assertEqual(record["entries"]["lodash"]["reconciliation"], "overlaps-person")
         self.assertIn("overlaps a person's #13", result.stdout)
         self.assertIn("pr list --state open --label dependency-update", read(os.path.join(self.fake, "gh.log")))
+
+    def batch(self, **targets):
+        body = "What and why.\r\n" + "".join(f"\r\nDependency-Root: {name}\r\nDependency-Target: {target}\r\nDependency-Driver: x\r\n"
+                                            f"Dependency-Entry-Id: {name}@{target}\r\n" for name, target in targets.items())
+        self.json(os.path.join(self.fake, "prs.json"), [{"number": 40, "title": "chore(deps): hygiene", "body": body, "headRefName": "deps/batch",
+                                                         "author": {"login": "bot"}, "isDraft": True}])
+
+    def test_every_package_of_a_batch_pull_request_is_covered_by_it(self):
+        self.batch(**{"react-dropzone": "15.0.0", "react-select": "6.0.0", "eslint": "10.0.0"})
+        result, record = self.plan()
+        for name in ("react-dropzone", "react-select", "eslint"):
+            self.assertIn(f"{name}: skipped, existing-pr (#40)", result.stdout)
+        self.assertEqual(record["sources"]["pull_requests"]["count"], 1)
+
+    def test_superseding_a_batch_carries_every_package_in_it(self):
+        self.batch(**{"react-dropzone": "11.8.0", "react-select": "6.0.0"})
+        result, record = self.plan()
+        for name in ("react-dropzone", "react-select"):
+            self.assertRegex(result.stdout, rf"{name}: candidate, .*supersedes #40")
+        self.assertIsNone(record["entries"]["react-select"]["reason"])
 
     def test_a_peer_the_run_will_not_satisfy_fails_the_entry_with_the_conflict(self):
         # No hold: react moves to 19.1.0, so react-konva's ^19 peer is satisfied by react's target.

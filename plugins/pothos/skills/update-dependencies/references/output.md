@@ -25,14 +25,19 @@ Drafts, with the contract's label (`deps.label`), assigned to whoever opens them
 7. **Why this pull request is on its own**, when it is: a migration, a security batch, or the policy file asking for it.
 8. **Reconciliation.** The older pull request it supersedes, closed after this one exists with a comment linking both.
 
-The footer carries the metadata the next run reconciles on, one line each:
+The footer carries the metadata the next run reconciles on, one block per package in the pull request, `Dependency-Root` first:
 
 ```text
 Dependency-Root: <package>
 Dependency-Target: <version>
 Dependency-Driver: <driver>
 Dependency-Entry-Id: <package>@<version>
+
+Dependency-Root: <next package>
+...
 ```
+
+A package without its block is proposed again on the next run. When one package of a batch has a newer target, the plan lists every package of that pull request as superseding it: the new one carries them all.
 
 ## Assessments
 
