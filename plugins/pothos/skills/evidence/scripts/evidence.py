@@ -400,13 +400,17 @@ def shot(root, args):
     width, height = flag(args, "--width", "1280"), flag(args, "--height", "800")
     cmd = [exe, "--headless=new", "--disable-gpu", "--hide-scrollbars", f"--window-size={width},{height}",
            f"--virtual-time-budget={flag(args, '--wait', '4000')}", f"--screenshot={out}", url]
+    if os.path.isfile(out):
+        os.remove(out)  # an earlier capture must not pass for this one when the browser fails
     try:
-        subprocess.run(cmd, capture_output=True, timeout=120)
+        result = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=120)
     except subprocess.TimeoutExpired:
         print(f"the browser did not finish {url} in 120 seconds", file=sys.stderr)
         return 1
-    if not os.path.isfile(out):
-        print(f"the browser produced no screenshot for {url}", file=sys.stderr)
+    if result.returncode or not os.path.isfile(out):
+        log = result.stderr.strip().splitlines() or [f"exit {result.returncode}"]
+        reason = next((line for line in log if "net::" in line), log[-1])
+        print(f"the browser produced no screenshot for {url}: {reason}", file=sys.stderr)
         return 1
     print(out)
     return 0
