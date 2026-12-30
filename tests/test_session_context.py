@@ -41,6 +41,15 @@ def context(cwd, stdin=None, args=None, env=None):
     return payload["hookSpecificOutput"]["additionalContext"]
 
 
+def shown_to_the_person(cwd, source=None, env=None):
+    """What the hook shows the person, which the model never reads."""
+    event = json.dumps({"cwd": cwd, **({"source": source} if source else {})})
+    result = subprocess.run([sys.executable, SCRIPT], cwd=cwd, capture_output=True, text=True, input=event,
+                            env={**os.environ, **(env or {})})
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout).get("systemMessage") if result.stdout.strip() else None
+
+
 class SessionContextTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -223,7 +232,7 @@ class SessionContextTest(unittest.TestCase):
         self.assertIn("`implement`, `tdd`, `implement-spec`'s implementers", text)
         self.assertIn("Write one source file per command or tool call and run the check before you write the next one", text)
         self.assertIn("two source files mean two runs", text)
-        self.assertIn("`fast check: picked <command> because <why>`", text)
+        self.assertNotIn("picked", text)
         self.assertIn("executed nothing counts only for a docs or config change", text)
         self.assertIn("After three reds on one step", text)
         self.assertIn("A commit needs a green fast check, not a green gate", text)
@@ -233,6 +242,33 @@ class SessionContextTest(unittest.TestCase):
         self.assertIn("marked ⏭️ with the reason", text)
         self.assertIn("Push with `--no-verify` only when the pre-push hook runs this same gate and `verify.py check` passes", text)
         self.assertIn("Once before a push", text)
+
+    def test_the_hook_tells_the_person_which_fast_check_runs_and_why(self):
+        self.write({"version": 1, "verify": {"fast": "npm run lint", "full": "npm test"}})
+        line = "pothos fast check: `npm run lint`, because the contract's `verify.fast` names it."
+        for source in (None, "startup", "resume", "clear", "fork"):
+            self.assertEqual(shown_to_the_person(self.repo, source, self.env), line, source)
+        self.assertIsNone(shown_to_the_person(self.repo, "compact", self.env))
+        self.assertNotIn("pothos fast check:", self.ctx())
+        self.repo_file("package.json", {"scripts": {"check:fast": "turbo lint type-check"}})
+        self.assertEqual(shown_to_the_person(self.repo, "startup", self.env),
+                         "pothos fast check: `npm run check:fast`, because the root package.json declares `check:fast`.")
+
+    def test_the_person_reads_what_runs_when_no_fast_check_is_named(self):
+        self.write({"version": 1, "verify": {"full": "npm test"}})
+        self.assertIn("pothos fast check: none, because", shown_to_the_person(self.repo, "startup", self.env))
+        self.repo_file("package.json", {"scripts": {"lint": "eslint .", "test:unit": "jest"}})
+        line = shown_to_the_person(self.repo, "startup", self.env)
+        self.assertIn("the lint, unit tests and type-check of each changed package, because there is no root `check:fast`", line)
+        self.assertIn("A root `check:fast` script would replace them.", line)
+
+    def test_the_person_is_shown_nothing_without_a_verification_section(self):
+        self.assertIsNone(shown_to_the_person(self.repo, "startup", self.env))  # no contract yet
+        self.write("{not json")
+        self.assertIsNone(shown_to_the_person(self.repo, "startup", self.env))
+        self.assertIn("could not be read", self.ctx())
+        self.write({"version": 1, "workflow": "repo", "verify": {"fast": "npm run lint", "full": "npm test"}})
+        self.assertIsNone(shown_to_the_person(self.repo, "startup", self.env))
 
     def test_a_root_check_fast_script_wins_over_the_contract(self):
         self.repo_file("package.json", {"scripts": {"check:fast": "turbo lint type-check"}})

@@ -195,8 +195,6 @@ def fast_check_lines(pick):
         "- Write one source file per command or tool call and run the check before you write the next one: one function "
         "or test finished, one run. Never write several source files in one command and run it once at the end (two "
         "source files mean two runs), and never run it mid-edit. Also before a commit and before reporting a step done.",
-        "- Before its first run, write one line in your reply: `fast check: picked <command> because <why>` (for the "
-        "fallback, say so). Never repeat it, not even in the final report.",
         "- Red is work: fix and run again. Never delete, skip or weaken a test to get green. After three reds on "
         "one step, or a red in code this branch did not touch, stop and report it with the failing output.",
         "- A green run that executed nothing counts only for a docs or config change; for code it did not cover, run "
@@ -247,6 +245,23 @@ def repo_mutation_line(data):
             "which mutates only the source files the branch changed. What a `new` survivor means is rule 1 of "
             "`standards/testing.md`; the pull request lists the survivors killed, each with the test that kills it, and the "
             "survivors left, each with why.\n\n")
+
+
+def person_line(start):
+    """The one line the person reads when a session starts: which fast check it runs and why. The hook shows it, so
+    no session has to remember to say it. None where the session context has no Verification section."""
+    path = contract.locate(start)
+    data = contract.load(path) if path else None
+    if not data or data.get("workflow") == "repo":
+        return None
+    pick = fast_check.discover(contract.repo_root(start), data)
+    if pick["command"]:
+        return f"pothos fast check: `{pick['command']}`, because {pick['why']}."
+    if pick["fallback"]:
+        return ("pothos fast check: the lint, unit tests and type-check of each changed package, because there is no root "
+                "`check:fast` script and no `verify.fast`. A root `check:fast` script would replace them.")
+    return ("pothos fast check: none, because there is no `check:fast`, no `verify.fast` and no lint, unit test or type-check "
+            "script. The gate runs before each commit instead.")
 
 
 def verify_section(data, start, short=()):
@@ -567,24 +582,38 @@ def contract_section(start, short=()):
     return "\n\n".join(sections)
 
 
-def hook_cwd():
-    """The hook receives its event as JSON on stdin; its cwd field is the session's directory."""
+def hook_event():
+    """The hook receives its event as JSON on stdin: `cwd` is the session's directory, `source` how it started."""
     if sys.stdin is None or sys.stdin.isatty():
-        return None
+        return {}
     try:
-        return json.loads(sys.stdin.read() or "{}").get("cwd")
-    except (ValueError, AttributeError):
-        return None
+        event = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        return {}
+    return event if isinstance(event, dict) else {}
+
+
+def hook_cwd():
+    """The session's directory, for the other session start hooks."""
+    return hook_event().get("cwd")
 
 
 def main(argv):
-    start = argv[0] if argv else (hook_cwd() or os.getcwd())
+    event = {} if argv else hook_event()
+    start = argv[0] if argv else (event.get("cwd") or os.getcwd())
     try:
         text = build(start)
     except Exception as exc:  # the hook must never break a session
         text = f"## pothos\n\nThe contract adapter failed ({type(exc).__name__}: {exc}); continue without it."
+    try:
+        # After a compaction the person is still in the session that already showed it.
+        line = person_line(start) if text and event.get("source") != "compact" else None
+    except Exception:  # a contract that cannot be read is already reported in the context
+        line = None
     if text:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}))
+        # systemMessage is shown to the person and never reaches the model; additionalContext is the reverse.
+        shown = {"systemMessage": line} if line else {}
+        print(json.dumps({**shown, "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}))
     return 0
 
 
