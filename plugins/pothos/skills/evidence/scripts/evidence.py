@@ -8,7 +8,8 @@ Usage:
                                                    ui.tokens and ui.locales) and which languages to capture
   evidence.py capture SCREEN [SCREEN ...] [--lang es,ca] [--base BRANCH] [--app NAME]
                                                    run the contract's capture command and keep its images as after-…; with --base,
-                                                   run it again in a worktree of that ref (after run.setup) and keep those as before-…
+                                                   run it again in a worktree of the commit the branch left that ref at
+                                                   (after run.setup) and keep those as before-…
   evidence.py serve [--app NAME] [--env NAME] [--timeout SECS]
                                                    start the contract's dev command, wait for its URL
   evidence.py stop PID                             stop a server started by serve
@@ -22,9 +23,10 @@ Usage:
 Evidence lives in $POTHOS_HOME/evidence/<host>/<owner>/<repo>/<branch>/, never in the repository.
 upload needs pr.evidence set to github-release in the contract: it publishes the files as assets of a
 prerelease named pr-evidence-YYYY-MM, one per month so no release reaches GitHub's 1000-asset limit.
-Exit codes: 0 ok, 1 failed (server never answered, no browser, no simulator, upload failed), 2 no contract,
+Exit codes: 0 ok, 1 failed (server never answered, no browser, no simulator, upload failed, unknown base), 2 no contract,
 3 nothing to run (no dev command or URL, upload not enabled, no capture command), 64 usage.
 """
+import functools
 import json
 import os
 import re
@@ -40,6 +42,7 @@ import urllib.request
 SHARED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "shared")
 sys.path.insert(0, os.path.realpath(SHARED))
 import contract  # noqa: E402
+import ui_check  # noqa: E402
 from paths import evidence_dir, glob_regex, matches_any  # noqa: E402
 
 BROWSERS = [
@@ -84,14 +87,26 @@ def answers(url):
         return False
 
 
+def fork_point(root, base):
+    """The commit the branch left `base` at, from the newer of the local branch and its origin/ copy; None without one."""
+    try:
+        return ui_check.base_ref(root, {}, base)
+    except ValueError:
+        return None
+
+
+def git_paths(root, args):
+    """The paths a git command lists. -z, because git quotes a name with a space or an accent otherwise."""
+    return [path for path in (contract.git([*args, "-z"], root) or "").split("\0") if path]
+
+
 def changed_files(root, base):
-    merge_base = contract.git(["merge-base", "HEAD", base], root) or contract.git(["merge-base", "HEAD", "origin/" + base], root)
-    committed = contract.git(["diff", "--name-only", merge_base, "HEAD"], root) if merge_base else ""
-    pending = subprocess.run(["git", "-C", root, "status", "--porcelain", "--untracked-files=all"],
-                             capture_output=True, text=True).stdout
-    files = set(filter(None, (committed or "").splitlines()))
-    files |= {line[3:].split(" -> ")[-1] for line in pending.splitlines() if len(line) > 3}
-    return files
+    since = fork_point(root, base)
+    if not since:
+        print(f"no commit in common with {base} (nor origin/{base}), so what the branch changes is unknown; "
+              "fetch it or pass --base", file=sys.stderr)
+        sys.exit(1)
+    return {*git_paths(root, ["diff", "--name-only", since]), *git_paths(root, ["ls-files", "--others", "--exclude-standard"])}
 
 
 def plan(root, args):
@@ -136,17 +151,15 @@ def ui_sets(data, path):
     return data.get("ui") or {}, None
 
 
+@functools.lru_cache(maxsize=None)
+def repository_files(root):
+    """Every file git tracks or would track, read once: dependencies and build output are left out."""
+    return git_paths(root, ["ls-files", "--cached", "--others", "--exclude-standard"])
+
+
 def screen_files(root, patterns):
     """Every file under the screen patterns, so importers can be looked up by name."""
-    found = []
-    for base, _, files in os.walk(root):
-        if "/node_modules" in base or "/.git" in base:
-            continue
-        for name in files:
-            rel = os.path.relpath(os.path.join(base, name), root)
-            if matches_any(rel, patterns):
-                found.append(rel)
-    return sorted(found)
+    return sorted({path for path in repository_files(root) if matches_any(path, patterns)})
 
 
 def importers(root, screens, changed):
@@ -285,9 +298,11 @@ def run_capture(cwd, command, names, lang, shots, out, prefix):
 
 
 def capture_base(root, data, command, names, lang, out, ref):
-    """The base branch's images: a detached worktree of ref outside the repository, run.setup in it when the
-    contract has one, then the same capture command from that worktree. The worktree is removed afterwards."""
-    sha = contract.git(["rev-parse", "--verify", "--quiet", ref + "^{commit}"], root) \
+    """The base branch's images: a detached worktree, outside the repository, of the commit the branch left ref at
+    (nothing merged since shows as a difference), run.setup in it when the contract has one, then the same capture
+    command from that worktree. The worktree is removed afterwards."""
+    sha = fork_point(root, ref) \
+        or contract.git(["rev-parse", "--verify", "--quiet", ref + "^{commit}"], root) \
         or contract.git(["rev-parse", "--verify", "--quiet", "origin/" + ref + "^{commit}"], root)
     if not sha:
         return [], f"no ref named {ref} (nor origin/{ref})"

@@ -148,6 +148,49 @@ class EvidenceTest(unittest.TestCase):
         out = self.run_script("screens").stdout
         self.assertTrue(out.startswith("none:"), out)
 
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.repo, *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def test_screens_leaves_out_what_the_base_gained_when_the_local_base_is_behind(self):
+        self.commit("README.md")
+        self.git("branch", "main")
+        self.commit("apps/mobile/features/pet/screens/MergedByOthers.tsx")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit("apps/mobile/features/home/screens/HomeScreen.tsx")
+        self.mobile_contract()
+        out = self.run_script("screens").stdout
+        self.assertIn("screen apps/mobile/features/home/screens/HomeScreen.tsx", out)
+        self.assertNotIn("MergedByOthers", out)
+
+    def test_screens_and_plan_fail_when_the_base_is_unknown(self):
+        self.commit("apps/mobile/features/home/screens/HomeScreen.tsx")
+        self.mobile_contract()
+        for command in ("screens", "plan"):
+            result = self.run_script(command, "--base", "develop")
+            self.assertEqual((result.returncode, result.stdout), (1, ""), command)
+            self.assertIn("no commit in common with develop", result.stderr)
+
+    def test_screens_sees_names_with_spaces_and_accents(self):
+        self.commit("README.md")
+        self.git("branch", "main")
+        self.commit("apps/mobile/features/home/screens/Información.tsx")
+        self.write_file("apps/mobile/features/home/screens/Order details.tsx", "x\n")
+        self.mobile_contract()
+        out = self.run_script("screens").stdout
+        self.assertIn("screen apps/mobile/features/home/screens/Información.tsx", out)
+        self.assertIn("screen apps/mobile/features/home/screens/Order details.tsx", out)
+
+    def test_screens_looks_for_importers_only_in_files_of_the_repository(self):
+        screen = "import { Button } from '@/ui/Button';\n"
+        self.write_file(".gitignore", "worktrees/\n")
+        self.write_file("src/pet/screens/PetScreen.tsx", screen)
+        self.write_file("worktrees/other/src/pet/screens/PetScreen.tsx", screen)
+        self.commit("README.md")
+        self.git("branch", "main")
+        self.commit("src/ui/Button.tsx")
+        self.contract({"ui": {"screens": ["**/screens/*.tsx"], "components": ["src/ui"]}, "pr": {"base": "main"}})
+        self.assertIn("via src/ui/Button.tsx: src/pet/screens/PetScreen.tsx\n", self.run_script("screens").stdout)
+
     CAPTURE_STUB = "\n".join([
         "import os, sys",
         "args = sys.argv[1:]",
@@ -196,6 +239,22 @@ class EvidenceTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.repo, "setup-ran")), "run.setup ran in the worktree, not here")
         worktrees = subprocess.run(["git", "-C", self.repo, "worktree", "list"], capture_output=True, text=True).stdout
         self.assertEqual(len(worktrees.strip().splitlines()), 1, worktrees)
+
+    def test_capture_takes_the_before_images_where_the_branch_started(self):
+        self.write_file("capture.py", self.CAPTURE_STUB)
+        self.write_file("version.txt", "weeks old\n")
+        self.commit("README.md")
+        self.git("branch", "main")
+        self.write_file("version.txt", "current\n")
+        self.commit("docs.md")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.write_file("version.txt", "new\n")
+        self.commit("apps/mobile/features/home/screens/HomeScreen.tsx")
+        self.mobile_contract()
+        result = self.run_script("capture", "home", "--base", "main", timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with open(os.path.join(self.run_script("dir").stdout.strip(), "before-home-es.png")) as fh:
+            self.assertEqual(fh.read(), "current")
 
     def test_capture_keeps_the_after_images_and_says_why_when_the_base_cannot_be_captured(self):
         self.commit("README.md")

@@ -4,6 +4,7 @@ commit and per branch outside the repository.
 Standard library only. Import it the way the scripts import contract.py, from the plugin's shared folder.
 """
 import fnmatch
+import functools
 import os
 import re
 
@@ -16,6 +17,7 @@ TEST_FILE_GLOBS = ("*.test.*", "*.spec.*", "*-spec.*", "*_spec.*", "test_*.py", 
 TEST_FOLDERS = ("__tests__", "test", "tests")
 
 
+@functools.lru_cache(maxsize=None)
 def glob_regex(pattern):
     """A repository-relative folder or glob as a regex over repository-relative paths: `**` crosses folders,
     `*` stays inside one, a folder matches everything under it, and `{lang}` is one language code, captured."""
