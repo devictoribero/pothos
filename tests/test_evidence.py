@@ -342,6 +342,18 @@ class EvidenceTest(unittest.TestCase):
         self.assertIn("no such file", result.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "calls.log")))
 
+    def test_shot_never_passes_an_earlier_capture_for_a_new_one(self):
+        for name in ("brave-browser", "google-chrome"):
+            self.fake_tool(name, 'for a in "$@"; do case "$a" in --screenshot=*) echo page > "${a#--screenshot=}";; esac; done')
+        first = self.run_script("shot", "http://127.0.0.1:1/", "after-login")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        for name in ("brave-browser", "google-chrome"):
+            self.fake_tool(name, "echo 'no display' >&2; exit 1")
+        again = self.run_script("shot", "http://127.0.0.1:1/", "after-login")
+        self.assertEqual((again.returncode, again.stdout), (1, ""))
+        self.assertIn("no display", again.stderr)
+        self.assertFalse(os.path.exists(first.stdout.strip()))
+
     def test_emu_saves_the_emulator_screenshot_in_the_branch_folder(self):
         self.fake_tool("adb", "printf '\\211PNG fake'")
         result = self.run_script("emu", "after home")
