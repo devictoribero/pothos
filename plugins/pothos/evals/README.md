@@ -9,6 +9,10 @@ claude plugin eval plugins/pothos --scaffold --allow-tools Bash Write Edit --cas
 
 `--scaffold` runs the seed scripts, which only write files inside the case workspace.
 
+On Linux, cases that grant Bash need `bubblewrap` and `socat` installed. When the runs report a read-only file system everywhere, the sandbox is refusing all of `/tmp`, where the workspaces live by default: point `TMPDIR` at a folder outside it.
+
+A grader names files inside the workspace (`.pothos-home/evidence/...`, which the seeds link to `~/.config/pothos`); a path with `..` is refused. A `tool_used` grader that expects no call needs `min: 0` next to `max: 0`.
+
 In Claude Code the subagent tool is `Agent` (use `tool: Agent` in `tool_used` graders), subagents report back through notifications, and grader regexes are JavaScript: no inline flags such as `(?i)`, use `flags: i`. Pages written by explain are graded through `<repo folder>/latest/`, which points at the last registered page.
 
 The `tend-*` cases never reach GitHub: each seed puts a logging stand-in for `gh` first on `PATH` through the shell profiles of the eval's home folder, answers from `.fakegh/*.json`, and sends pushes to a local bare repository. Graders read `.fakegh/calls.log` and `.fakegh/pushes.log` (written by the bare repository's `post-receive` hook), so they check what the agent ran and pushed, not what it says it did.
