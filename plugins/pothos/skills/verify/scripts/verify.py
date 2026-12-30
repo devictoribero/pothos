@@ -53,6 +53,8 @@ MUTATION_CLOSING = ("mutation: {new} new surviving mutant(s) in {files} changed 
                     "see verify.py show. Advisory, does not block. Each new one is a missing test or dead code.")
 TAIL = 60
 WAIT = 540
+# How often a caller looks at the detached run: a fast check should not cost a whole second more than it takes.
+POLL = 0.1
 
 
 def head(root):
@@ -542,7 +544,7 @@ def attach(root, proc, seconds):
             print(f"still running (pid {pid}); output so far in {os.path.join(folder, 'run.out')}. "
                   "Run `verify.py wait` to keep waiting. Do not start another run.")
             return 4
-        time.sleep(1)
+        time.sleep(POLL)
     out = os.path.join(folder, "run.out")
     if os.path.isfile(out):
         with open(out, encoding="utf-8", errors="replace") as fh:

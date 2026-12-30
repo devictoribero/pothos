@@ -214,7 +214,7 @@ def start_app(root, cfg, folder):
                                         f"log {log_path}")
             if answers(url):
                 return proc
-            time.sleep(1)
+            time.sleep(0.2)
         raise Stop(EXIT_FAILED, f"{url} did not answer in 180 seconds; stopped the app; log {log_path}")
     except BaseException:
         kill_group(proc)
@@ -283,7 +283,7 @@ def watch(proc, signs, stall, clock=time.time, sleep=time.sleep):
     stopping it is the caller's job."""
     began = clock()
     while proc.poll() is None:
-        sleep(1)
+        sleep(0.2)
         alive = max([began] + [os.path.getmtime(path) for path in signs if os.path.exists(path)])
         if clock() - alive > stall:
             return "stalled"
