@@ -130,6 +130,49 @@ class EvidenceTest(unittest.TestCase):
         self.assertIn("languages es,ca", out)
         self.assertIn(f"capture {sys.executable} capture.py (app mobile)", out)
 
+    def shared_package_contract(self):
+        def app(name, languages, **more):
+            return {"name": name, "path": f"apps/{name}", "screenshots": "none", **more,
+                    "ui": {"screens": [f"apps/{name}/screens"], "components": ["packages/ui"],
+                           "locales": [f"apps/{name}/locales"], "languages": languages}}
+        self.contract({"run": {"apps": [app("web", ["en", "fr"]), app("mobile", ["es", "ca"], capture={"command": "shoot"}),
+                                        {"name": "api", "path": "apps/api"}]}, "pr": {"base": "main"}})
+
+    def test_a_package_two_apps_list_in_their_ui_reaches_both(self):
+        self.write_file("apps/web/screens/Pay.tsx", "import { Card } from '@acme/ui/Card';\n")
+        self.write_file("apps/mobile/screens/Home.tsx", "import { Card } from '@acme/ui/Card';\n")
+        self.commit("README.md")
+        subprocess.run(["git", "-C", self.repo, "branch", "main"], check=True)
+        self.write_file("apps/mobile/locales/ca.json", "{}\n")
+        self.commit("packages/ui/Card.tsx")
+        self.shared_package_contract()
+        self.assertEqual([line.split()[0] for line in self.run_script("plan").stdout.splitlines()], ["app=web", "app=mobile"])
+        self.assertEqual(self.run_script("screens").stdout.splitlines(), [
+            "via packages/ui/Card.tsx: apps/mobile/screens/Home.tsx, apps/web/screens/Pay.tsx",
+            "copy ca",
+            "languages es,ca (es always; the rest because copy changed) (app mobile)",
+            "capture shoot (app mobile)",
+            "languages en (en always) (app web)",
+            "capture none (app web): no capture command in the contract; use the device, or list the screens to check by hand"])
+
+    def test_screens_matches_an_import_by_the_whole_module_name(self):
+        for name, text in (("Whole", "import { Card } from './card'"), ("Longer", "import { JobCard } from './job-card'"),
+                           ("Lazy", "const Card = lazy(() => import('@/ui/card'))"), ("Esm", "import { Card } from './card.js'"),
+                           ("Part", "import { styles } from './card.styles'"), ("Folder", "import { Tabs } from '@/ui/tabs'"),
+                           ("Inside", "import { Tab } from '@/ui/tabs/tab'"), ("Style", "import '../ui/theme.css'")):
+            self.write_file(f"src/screens/{name}.tsx", text + ";\n")
+        self.commit("README.md")
+        subprocess.run(["git", "-C", self.repo, "branch", "main"], check=True)
+        self.write_file("src/ui/tabs/index.tsx", "x\n")
+        self.write_file("src/ui/theme.css", "x\n")
+        self.commit("src/ui/card.tsx")
+        self.contract({"ui": {"screens": ["src/screens"], "components": ["src/ui"]}, "pr": {"base": "main"}})
+        lines = self.run_script("screens").stdout.splitlines()
+        self.assertEqual(lines[:3], [
+            "via src/ui/card.tsx: src/screens/Esm.tsx, src/screens/Lazy.tsx, src/screens/Whole.tsx",
+            "via src/ui/tabs/index.tsx: src/screens/Folder.tsx",
+            "via src/ui/theme.css: src/screens/Style.tsx"])
+
     def test_screens_captures_only_the_first_language_when_no_copy_changed(self):
         self.commit("README.md")
         subprocess.run(["git", "-C", self.repo, "branch", "main"], check=True)

@@ -119,7 +119,8 @@ def plan(root, args):
         targets = [{"name": "(repository)", **run}]
     else:
         files = changed_files(root, base)
-        targets = [a for a in apps if any(f == a["path"].rstrip("/") or f.startswith(a["path"].rstrip("/") + "/") for f in files)]
+        targets = [a for a in apps if any(f == a["path"].rstrip("/") or f.startswith(a["path"].rstrip("/") + "/")
+                                          or ui_kind(a.get("ui") or {}, f) for f in files)]
         if not targets:
             print(f"the branch touches no app listed in run.apps (compared with {base}); prove it with test output")
             return 0
@@ -142,13 +143,17 @@ def locale_language(path, patterns):
     return None
 
 
-def ui_sets(data, path):
-    """The ui section that governs a repository-relative path: the app's own in a monorepo, the top level otherwise."""
-    for app in (data.get("run") or {}).get("apps") or []:
-        folder = app.get("path", "").rstrip("/")
-        if folder and (path == folder or path.startswith(folder + "/")) and app.get("ui"):
-            return app["ui"], app
-    return data.get("ui") or {}, None
+def ui_kind(ui, path):
+    """What a ui section says a repository-relative path is: screens, components, tokens, locales, or None."""
+    return next((kind for kind in ("screens", "components", "tokens", "locales") if matches_any(path, ui.get(kind) or [])), None)
+
+
+def ui_sections(data, path):
+    """[(app, ui)] for every app whose own ui names the path, so a package two apps share counts for both;
+    the top-level ui, with no app, when none does."""
+    apps = [(app, app["ui"]) for app in (data.get("run") or {}).get("apps") or [] if (app.get("ui") or {}).get("screens")]
+    top = [(None, data["ui"])] if (data.get("ui") or {}).get("screens") else []
+    return [pair for pair in apps if ui_kind(pair[1], path)] or [pair for pair in top if ui_kind(pair[1], path)]
 
 
 @functools.lru_cache(maxsize=None)
@@ -163,12 +168,15 @@ def screen_files(root, patterns):
 
 
 def importers(root, screens, changed):
-    """The screens whose source names the changed file's module (one grep level, by its stem)."""
-    stem = re.sub(r"\.[^.]+$", "", os.path.basename(changed))
-    stem = re.sub(r"\.(spec|test)$", "", stem)
-    if stem in ("index", "") or changed in screens:
+    """The screens whose source imports the changed file's module (one grep level): by its name without the
+    extension, or by its folder's for an index file."""
+    stem, extension = os.path.splitext(os.path.basename(changed))
+    end = r"(?:\.(?:[cm]?[jt]sx?|" + re.escape(extension[1:]) + r"))?['\"/]"
+    if stem == "index":
+        stem, end = os.path.basename(os.path.dirname(changed)), r"(?:/index(?:\.\w+)?)?['\"]"
+    if not stem or changed in screens:
         return []
-    needle = re.compile(r"(?:from|require\()\s*['\"][^'\"]*\b" + re.escape(stem) + r"['\"/]")
+    needle = re.compile(r"\b(?:from|require\s*\(|import\s*\(?)\s*['\"][^'\"]*(?<![\w-])" + re.escape(stem) + end)
     hits = []
     for screen in screens:
         try:
@@ -186,41 +194,39 @@ def screens(root, args):
     data = load(root)
     base = flag(args, "--base") or (data.get("pr") or {}).get("base") or "main"
     changed = sorted(f for f in changed_files(root, base) if not re.search(r"\.(spec|test)\.[^./]+$", f))
-    direct, via, copy_languages, languages, capture = [], {}, set(), [], {}
-    seen_ui = []
+    direct, via, copy, touched = set(), {}, {}, {}
     for path in changed:
-        ui, app = ui_sets(data, path)
-        if not ui.get("screens"):
-            continue
-        if ui not in seen_ui:
-            seen_ui.append(ui)
-            if ui.get("languages"):
-                languages = ui["languages"]
-            command = ((app or {}).get("capture") or (data.get("run") or {}).get("capture") or {}).get("command")
-            if command:
-                capture = {"command": command, "app": (app or {}).get("name")}
-        if matches_any(path, ui["screens"]):
-            direct.append(path)
-        elif matches_any(path, ui.get("components") or []) or matches_any(path, ui.get("tokens") or []):
-            via[path] = importers(root, screen_files(root, ui["screens"]), path)
-        elif matches_any(path, ui.get("locales") or []):
-            copy_languages.add(locale_language(path, ui["locales"]))
-    if not direct and not via and not copy_languages:
+        for app, ui in ui_sections(data, path):
+            name, kind = (app or {}).get("name"), ui_kind(ui, path)
+            touched[name] = (app or {}, ui)
+            if kind == "screens":
+                direct.add(path)
+            elif kind == "locales":
+                copy.setdefault(name, set()).add(locale_language(path, ui["locales"]))
+            else:
+                via.setdefault(path, set()).update(importers(root, screen_files(root, ui["screens"]), path))
+    if not touched:
         print(f"none: the branch touches no screen, shared component, token or copy (compared with {base})")
         return 0
-    for path in direct:
+    for path in sorted(direct):
         print(f"screen {path}")
     for path, hits in via.items():
-        print(f"via {path}: " + (", ".join(hits) if hits else "no screen imports it directly; name the screens that use it"))
-    if copy_languages:
-        print("copy " + ", ".join(sorted(copy_languages)))
-    if languages:
-        chosen = [languages[0]] + ([l for l in languages[1:] if copy_languages] if len(languages) > 1 else [])
-        print("languages " + ",".join(chosen) + (f" ({languages[0]} always; the rest because copy changed)" if len(chosen) > 1 else f" ({languages[0]} always)"))
-    if capture.get("command"):
-        print(f"capture {capture['command']}" + (f" (app {capture['app']})" if capture.get("app") else ""))
-    else:
-        print("capture none: no capture command in the contract; use the device, or list the screens to check by hand")
+        print(f"via {path}: " + (", ".join(sorted(hits)) if hits else "no screen imports it directly; name the screens that use it"))
+    if copy:
+        print("copy " + ", ".join(sorted(set().union(*copy.values()))))
+    for name, (app, ui) in touched.items():
+        label = f" (app {name})" if name else ""
+        languages = ui.get("languages") or []
+        if languages:
+            chosen = languages if name in copy else languages[:1]
+            why = f" ({languages[0]} always" + ("; the rest because copy changed)" if len(chosen) > 1 else ")")
+            print("languages " + ",".join(chosen) + why + (label if len(touched) > 1 else ""))
+        command = (app.get("capture") or (data.get("run") or {}).get("capture") or {}).get("command")
+        if command:
+            print(f"capture {command}{label}")
+        else:
+            print(f"capture none{label if len(touched) > 1 else ''}: no capture command in the contract; "
+                  "use the device, or list the screens to check by hand")
     return 0
 
 

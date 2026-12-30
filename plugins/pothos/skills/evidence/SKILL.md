@@ -11,7 +11,7 @@ Mechanics go through `"${CLAUDE_SKILL_DIR}/scripts/evidence.py"`. Run it from in
 
 ## Check what this repository can show
 
-Run `python3 "${CLAUDE_SKILL_DIR}/scripts/evidence.py" plan` first. It prints one line per app the branch touches (in a monorepo, the `run.apps` entries whose folder changed) with its `screenshots` setting:
+Run `python3 "${CLAUDE_SKILL_DIR}/scripts/evidence.py" plan` first. It prints one line per app the branch touches (in a monorepo, the `run.apps` entries whose folder or `ui` files changed) with its `screenshots` setting:
 
 - `web`, `ios-simulator` or `android-emulator`: take screenshots that way, as described below. In a monorepo, start the app with `serve --app <name>`.
 - `none`: do not start the app or try a screenshot. Use test output and real calls, and write "Not shown: screenshots, not supported in this app" in evidence.md.
