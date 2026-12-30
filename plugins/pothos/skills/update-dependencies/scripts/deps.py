@@ -297,7 +297,7 @@ def run(args, cwd, timeout=120):
 
 def registry(name, root):
     """Published versions with dates, the deprecation message and the peer ranges of the latest version."""
-    done, error = run([binary("npm"), "view", name, "time", "deprecated", "dist-tags.latest", "--json"], root)
+    done, error = run([binary("npm"), "view", name, "time", "versions", "deprecated", "dist-tags.latest", "--json"], root)
     if done is None or done.returncode != 0:
         return None, (error or done.stderr.strip() or f"npm view {name} failed").splitlines()[-1]
     try:
@@ -307,7 +307,9 @@ def registry(name, root):
     times = data.get("time") if isinstance(data, dict) else None
     if not isinstance(times, dict):
         return None, f"npm view {name}: no publish dates"
-    versions = {v: t for v, t in times.items() if parse(v)}
+    # `time` keeps the date of every version npm removed, hijacked ones among them; `versions` lists what can be installed.
+    available = data.get("versions") or []
+    versions = {v: t for v, t in times.items() if v in ([available] if isinstance(available, str) else available) and parse(v)}
     if not versions:
         return None, f"npm view {name}: no parseable versions"
     return {"versions": versions, "deprecated": data.get("deprecated") or None, "latest": data.get("dist-tags.latest")}, None
@@ -336,12 +338,13 @@ def advisories(root, pm):
         data = json.loads(done.stdout or "{}")
     except ValueError:
         return None, (done.stderr.strip() or "audit printed no JSON").splitlines()[-1]
-    if not isinstance(data, dict) or (done.returncode != 0 and not (data.get("vulnerabilities") or data.get("advisories"))):
-        # npm exits 1 when it found vulnerabilities, which is an answer; any other non-zero exit is a failure.
-        if done.returncode != 0 and not data:
-            return None, (done.stderr.strip() or f"{pm} audit exited {done.returncode}").splitlines()[-1]
-        if not isinstance(data, dict):
-            return None, f"{pm} audit printed something that is not an object"
+    if not isinstance(data, dict) or not ("vulnerabilities" in data or "advisories" in data):
+        # A failed audit is JSON too ({"message": ..., "error": {...}}), and the exit code does not tell it apart: npm
+        # exits 1 when it found vulnerabilities. Only an answer with one of the two lists says what is vulnerable.
+        problem = data if isinstance(data, dict) else {}
+        detail = problem.get("error") if isinstance(problem.get("error"), dict) else {}
+        said = problem.get("message") or detail.get("summary") or detail.get("message") or done.stderr.strip()
+        return None, (said or f"{pm} audit exited {done.returncode} without an answer").splitlines()[-1]
     found = {}
     for name, item in (data.get("vulnerabilities") or {}).items():
         ids = []
@@ -350,7 +353,7 @@ def advisories(root, pm):
                 ids.append({"id": via.get("url") or via.get("source") or via.get("name"), "severity": via.get("severity"),
                             "title": via.get("title"), "range": via.get("range")})
         found[name] = {"severity": item.get("severity"), "range": item.get("range"), "direct": bool(item.get("isDirect")),
-                       "advisories": ids, "fix": item.get("fixAvailable")}
+                       "advisories": ids, "fix": item.get("fixAvailable"), "through": [v for v in item.get("via") or [] if isinstance(v, str)]}
     for _, adv in (data.get("advisories") or {}).items():
         name = adv.get("module_name")
         if not name:
@@ -361,6 +364,36 @@ def advisories(root, pm):
                                     "severity": adv.get("severity"), "title": adv.get("title"), "range": adv.get("vulnerable_versions")})
         entry["direct"] = entry["direct"] or any(len(f.get("paths") or []) and ">" not in f["paths"][0] for f in adv.get("findings") or [])
     return found, None
+
+
+def transitive_fix(name, installed, audit):
+    """The version of a direct package that npm audit names to drop the vulnerable packages it brings in, or None.
+    npm sometimes proposes an older version; going back is not an update."""
+    item = audit[name]
+    fix = item["fix"] if item.get("through") and isinstance(item.get("fix"), dict) else {}
+    version = fix.get("version") or ""
+    if fix.get("name") != name or not parse(version) or not parse(installed) or compare(version, installed) <= 0:
+        return None
+    return version
+
+
+def brought_in(name, audit):
+    """The vulnerable packages a package brings in, at any depth."""
+    found, queue = [], list(audit[name]["through"])
+    while queue:
+        current = queue.pop(0)
+        if current != name and current in audit and current not in found:
+            found.append(current)
+            queue += audit[current].get("through") or []
+    return found
+
+
+def unfixed_transitives(audit, entries):
+    """One line on the vulnerable packages this repository does not declare and no bump drops, so they are not lost."""
+    dropped = {d for e in entries.values() if e["status"] == "candidate" or e["reason"] == "existing-pr"
+               for d in (e.get("evidence") or {}).get("drops") or []}
+    left = [name for name, item in sorted((audit or {}).items()) if item["advisories"] and name not in entries and name not in dropped]
+    return f"advisories in packages not declared here, which no bump above fixes: {', '.join(left)}" if left else None
 
 
 def open_pull_requests(root, label):
@@ -533,8 +566,20 @@ def classify(entry, reg, audit, today, settings):
                            "reaches": "runtime" if entry["runtime"] else "dev-only"}
         out["target"] = patched_target(installed, reg, ranges)
         out["target_why"] = "minimum version outside every advisory range, whatever its age" if out["target"] else None
+        lift = transitive_fix(entry["name"], installed, audit)
+        if out["target"] and lift:
+            out["evidence"]["drops"] = brought_in(entry["name"], audit)
+            if compare(lift, out["target"]) > 0:
+                out["target"], out["target_why"] = lift, "the version npm audit names to drop its vulnerable dependencies too"
         if not out["target"]:
             out["failure"] = "no published version escapes the advisory ranges"
+        return out
+    lift = transitive_fix(entry["name"], installed, audit) if vulnerable else None
+    if lift:
+        drops = brought_in(entry["name"], audit)
+        out.update(driver="security", target=lift, target_why="the version npm audit names to drop its vulnerable dependencies")
+        out["evidence"] = {"advisories": [a for d in drops for a in audit[d]["advisories"]], "severity": vulnerable["severity"],
+                           "drops": drops, "reaches": "runtime" if entry["runtime"] else "dev-only"}
         return out
     if reg.get("deprecated"):
         out["driver"], out["evidence"] = "eol", {"deprecated": reg["deprecated"]}
@@ -741,7 +786,7 @@ def _plan(root, data, pkg, entries, settings, today):
     failed = False
     for name, entry in entries.items():
         entry.update({"status": "candidate", "reason": None, "gates": gates_for(name, settings["gates"]), "peers": None,
-                      "related_pr": None, "provenance": {"registry": f"npm view {name} time deprecated dist-tags.latest --json",
+                      "related_pr": None, "provenance": {"registry": f"npm view {name} time versions deprecated dist-tags.latest --json",
                                                           "audit": record["sources"]["audit"]["command"], "today": iso(today)}})
         if entry["excluded"]:
             entry.update(status="skipped", reason="excluded")
@@ -775,6 +820,10 @@ def _plan(root, data, pkg, entries, settings, today):
             entry.update(status="skipped", reason="prerelease")
             continue
         entry["peers"] = peers(name, entry["target"], root)
+        if entry["peers"] is None:
+            entry.update(status="failed", reason=f"registry data missing: no answer on the peer ranges of {name}@{entry['target']}")
+            failed = True
+            continue
         entry["impact"] = impact(root, name, scripts)
         skip, note = apply_policy(entry, holds, decisions, today, entry["peers"])
         if skip:
@@ -790,6 +839,7 @@ def _plan(root, data, pkg, entries, settings, today):
                          if entry["driver"] == "drift-safe" and entry["impact"]["radius"] == "wide" else None)
     failed = peer_conflicts(entries) or failed
     record["entries"] = entries
+    record["sources"]["audit"]["note"] = unfixed_transitives(audit, entries)
     record["status"] = "planned" if not failed else "planned-with-failures"
     save(path, record)
     print(path)
@@ -835,7 +885,9 @@ def summary_text(record):
     for hold in record.get("holds") or []:
         frozen = [e["name"] for e in held if hold["package"] in (e.get("note") or "")]
         if frozen:
-            lines.append(f"hold {hold['package']} stays on {hold['major']} until {hold['until']}: keeps {', '.join(frozen)} back")
+            exposed = [f"{e['name']} ({e['evidence']['severity']})" for e in held if e["name"] in frozen and e.get("driver") == "security"]
+            lines.append(f"hold {hold['package']} stays on {hold['major']} until {hold['until']}: keeps {', '.join(frozen)} back"
+                         + (f", with an open advisory on {', '.join(exposed)}" if exposed else ""))
     if decided:
         lines.append(f"{len(decided)} silenced by decisions until their review date: " + ", ".join(f"{e['name']} ({e['note']})" for e in decided))
     for source, facts in (record.get("sources") or {}).items():

@@ -48,8 +48,10 @@ if args[:1] == ["view"]:
         print("npm ERR! 404 Not Found - " + spec, file=sys.stderr); sys.exit(1)
     fields = [a for a in args[2:] if a != "--json"]
     if fields == ["peerDependencies"]:
+        if pkg.get("peers-down"):
+            print("npm ERR! network request failed", file=sys.stderr); sys.exit(1)
         print(json.dumps((pkg.get("peers") or {}).get(version, {}))); sys.exit(0)
-    out = {"time": pkg["time"], "dist-tags.latest": pkg.get("latest")}
+    out = {"time": pkg["time"], "dist-tags.latest": pkg.get("latest"), "versions": [v for v in pkg["time"] if v not in pkg.get("removed", [])]}
     if pkg.get("deprecated"):
         out["deprecated"] = pkg["deprecated"]
     print(json.dumps(out)); sys.exit(0)
@@ -57,7 +59,8 @@ if args[:1] == ["audit"]:
     if os.path.exists(os.path.join(d, "audit-down")):
         print("npm ERR! audit endpoint unreachable", file=sys.stderr); sys.exit(1)
     p = os.path.join(d, "audit.json")
-    print(open(p).read() if os.path.exists(p) else '{"vulnerabilities":{}}'); sys.exit(0)
+    text = open(p).read() if os.path.exists(p) else '{"vulnerabilities":{}}'
+    print(text); sys.exit(1 if '"error"' in text else 0)
 sys.exit(0)
 '''
 
@@ -157,6 +160,29 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(out["evidence"]["reaches"], "runtime")
         patched = {**self.reg("lodash"), "versions": {"4.17.20": "2020-08-13T00:00:00Z"}}
         self.assertIn("escapes the advisory", deps.classify(entry, patched, audit, TODAY, deps.DEFAULTS)["failure"])
+
+    def test_an_advisory_in_what_a_package_brings_in_makes_it_security(self):
+        qs = {"severity": "high", "range": "<6.14.1", "direct": False, "fix": None, "through": [],
+              "advisories": [{"id": "GHSA-q", "severity": "high", "title": "t", "range": "<6.14.1"}]}
+        body = {**qs, "advisories": [], "through": ["qs"]}
+        fix = {"name": "express", "version": "4.22.3", "isSemVerMajor": False}
+        audit = {"express": {"severity": "high", "range": "4.0.0 - 4.22.2", "direct": True, "advisories": [], "through": ["body-parser"], "fix": fix},
+                 "body-parser": body, "qs": qs}
+        reg = {"versions": {v: "2025-01-01T00:00:00Z" for v in ("4.21.0", "4.21.1", "4.22.3", "5.0.0")}, "deprecated": None}
+        entry = {"name": "express", "installed": "4.21.0", "runtime": True}
+        out = deps.classify(entry, reg, audit, TODAY, deps.DEFAULTS)
+        self.assertEqual((out["driver"], out["target"]), ("security", "4.22.3"))
+        self.assertEqual(out["evidence"]["drops"], ["body-parser", "qs"])
+        self.assertEqual([a["id"] for a in out["evidence"]["advisories"]], ["GHSA-q"])
+        # Its own advisory ends at 4.21.1, which still brings qs in: the version that drops both wins.
+        audit["express"]["advisories"] = [{"id": "GHSA-e", "severity": "high", "title": "t", "range": "<4.21.1"}]
+        out = deps.classify(entry, reg, audit, TODAY, deps.DEFAULTS)
+        self.assertEqual((out["target"], out["evidence"]["drops"]), ("4.22.3", ["body-parser", "qs"]))
+        # npm proposing an older version, or another package's, is no update of this one.
+        audit["express"].update(advisories=[], fix={**fix, "version": "4.0.0"})
+        self.assertNotEqual(deps.classify(entry, reg, audit, TODAY, deps.DEFAULTS)["driver"], "security")
+        audit["express"]["fix"] = {**fix, "name": "other"}
+        self.assertNotEqual(deps.classify(entry, reg, audit, TODAY, deps.DEFAULTS)["driver"], "security")
 
     def test_deprecated_is_eol_and_a_live_line_is_drift_safe(self):
         out = deps.classify({"name": "request", "installed": "2.88.2", "runtime": True}, self.reg("request"), {}, TODAY, deps.DEFAULTS)
@@ -322,6 +348,47 @@ class RepoTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("advisories unknown", record["entries"]["lodash"]["reason"])
         self.assertIn("audit endpoint unreachable", record["sources"]["audit"]["error"])
+
+    def test_an_audit_that_answers_with_an_error_is_not_a_clean_audit(self):
+        npm = {"message": "request to https://registry.npmjs.org/-/npm/v1/security/audits/quick failed", "error": {"summary": "", "detail": ""}}
+        pnpm = {"error": {"code": "ECONNREFUSED", "message": "request to https://registry.npmjs.org/-/npm/v1/security/audits failed"}}
+        for answer in (npm, pnpm):
+            self.json(os.path.join(self.fake, "audit.json"), answer)
+            result, record = self.plan()
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("advisories unknown: request to https://registry", record["entries"]["lodash"]["reason"])
+
+    def test_advisories_no_bump_fixes_are_named(self):
+        via = [{"url": "GHSA-q", "severity": "high", "range": "<4"}]
+        self.json(os.path.join(self.fake, "audit.json"), {"vulnerabilities": {
+            "react-select": {"severity": "high", "isDirect": True, "range": "<6", "via": ["memo"], "fixAvailable": {"name": "react-select", "version": "6.0.0"}},
+            "memo": {"severity": "high", "range": "<4", "via": via, "fixAvailable": {"name": "react-select", "version": "6.0.0"}},
+            "qs": {"severity": "high", "range": "<4", "via": via, "fixAvailable": True}}})
+        result, _ = self.plan()
+        self.assertIn("react-select: candidate, security (dev-only)", result.stdout)
+        self.assertIn("audit: advisories in packages not declared here, which no bump above fixes: qs\n", result.stdout)
+
+    def test_a_version_npm_removed_is_never_a_target(self):
+        registry = json.loads(json.dumps(REGISTRY))
+        registry["swiper"]["removed"] = ["14.0.0"]
+        self.json(os.path.join(self.fake, "registry.json"), registry)
+        os.remove(os.path.join(self.repo, "docs", "dependencies.md"))
+        _, record = self.plan("swiper")
+        self.assertEqual((record["entries"]["swiper"]["target"], record["entries"]["swiper"]["line"]), (None, "current"))
+
+    def test_unknown_peer_ranges_fail_the_entry(self):
+        registry = json.loads(json.dumps(REGISTRY))
+        registry["react-dropzone"]["peers-down"] = True
+        self.json(os.path.join(self.fake, "registry.json"), registry)
+        result, record = self.plan("react-dropzone")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no answer on the peer ranges of react-dropzone@15.0.0", record["entries"]["react-dropzone"]["reason"])
+
+    def test_a_hold_that_keeps_an_advisory_open_says_so(self):
+        self.json(os.path.join(self.fake, "audit.json"), {"vulnerabilities": {"react": {
+            "severity": "critical", "isDirect": True, "range": "<19.0.0", "via": [{"url": "GHSA-r", "severity": "critical", "range": "<19.0.0"}]}}})
+        result, _ = self.plan()
+        self.assertIn("keeps react, react-konva back, with an open advisory on react (critical)", result.stdout)
 
     def test_a_lockfile_out_of_sync_stops_the_run_before_any_bump(self):
         lock = os.path.join(self.repo, "package-lock.json")
