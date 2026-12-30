@@ -158,27 +158,48 @@ def size_for(revert, wide, decision):
 
 
 def parse_options(body):
-    options = []
-    for line in body.splitlines():
-        match = re.match(r"^\s*-\s+([^:\s]+)\s*:\s*(.+?)\s*$", line)
-        if match:
-            options.append((match.group(1), match.group(2)))
-    return options
+    """`- key: text` items as (key, text), with the lines under an item as part of its text. A line that belongs to no
+    item is an error: an option dropped here would be missing from every prompt and nobody would know."""
+    options, errors, indent = [], [], None
+    for line in filter(str.strip, body.splitlines()):
+        item = re.match(r"^(\s*)-\s+([^:]+?)\s*:\s*(.+?)\s*$", line)
+        bullet = re.match(r"^(\s*)-\s", line)
+        if bullet and (indent is None or len(bullet.group(1)) <= indent):
+            indent = len(bullet.group(1))
+            if item:
+                options.append((item.group(2), item.group(3)))
+                continue
+        elif options:
+            options[-1] = (options[-1][0], f"{options[-1][1]} {line.strip()}")
+            continue
+        errors.append(f"Options: `{line.strip()}` is not `- <key>: <what it is>`")
+    return options, errors
 
 
 def parse_sources(body, root):
-    """`- path` or `- path:start-end` lines as (relative path, start, end); errors name what is wrong."""
+    """`- path` or `- path:start-end` lines, with a note in parentheses or without, as (relative path, start, end);
+    errors name what is wrong."""
     sources, errors = [], []
-    for line in body.splitlines():
-        match = re.match(r"^\s*-\s+(\S+?)(?::(\d+)-(\d+))?\s*$", line)
+    for line in filter(str.strip, body.splitlines()):
+        match = re.match(r"^\s*-\s+(\S+?)(?::(\d+)-(\d+))?(?:\s+\(.*\))?\s*$", line)
         if not match:
+            errors.append(f"Sources: `{line.strip()}` is not `- <path>` or `- <path>:<start>-<end>`")
             continue
         rel = match.group(1)
         if not inside_repo(root, rel):
             errors.append(f"Sources: {rel} is not a file of this repository")
             continue
-        sources.append((rel, int(match.group(2) or 1), int(match.group(3) or 10 ** 9)))
+        start, end, length = max(int(match.group(2) or 1), 1), int(match.group(3) or 10 ** 9), len(source_lines(root, rel))
+        if start > min(end, length):
+            errors.append(f"Sources: {rel} has {length} lines, none of them in {start}-{match.group(3) or length}")
+            continue
+        sources.append((rel, start, end))
     return sources, errors
+
+
+def source_lines(root, rel):
+    with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as fh:
+        return fh.read().splitlines()
 
 
 def inside_repo(root, rel):
@@ -197,7 +218,8 @@ def check_brief(text, root):
     slip = OPINION.search(parts["question"])
     if slip:
         errors.append(f"the Question carries an opinion (`{slip.group(0)}`): state it neutrally and put the lean under Sealed lean")
-    options = parse_options(parts["options"])
+    options, option_errors = parse_options(parts["options"])
+    errors += option_errors
     keys = [key for key, _ in options]
     for key in keys:
         if not KEY.match(key) or key == "none":
@@ -226,19 +248,20 @@ def check_brief(text, root):
 
 
 def build_pack(root, sources, cap):
-    """The excerpts every advisor starts from, read once, with line numbers, cut at `cap` lines."""
-    out, used = [], 0
+    """The excerpts every advisor starts from, read once, with line numbers, cut at `cap` lines. Returns the text, the
+    files in it and what the cap left out."""
+    out, used, shown, cut = [], 0, [], []
     for rel, start, end in sources:
-        with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().splitlines()
-        chunk = list(enumerate(lines, 1))[start - 1:end]
-        if used + len(chunk) > cap:
-            chunk = chunk[:max(cap - used, 0)]
+        whole = list(enumerate(source_lines(root, rel), 1))[start - 1:end]
+        chunk = whole[:cap - used]
+        if len(chunk) < len(whole):
+            cut.append(f"{rel}:{whole[len(chunk)][0]}-{whole[-1][0]}")
         if not chunk:
-            break
+            continue
         out.append(f"### {rel}:{chunk[0][0]}-{chunk[-1][0]}\n```\n" + "\n".join(f"{n}: {t}" for n, t in chunk) + "\n```")
         used += len(chunk)
-    return "\n\n".join(out)
+        shown.append(rel)
+    return "\n\n".join(out), shown, cut
 
 
 def seat_prompt(folder, seat, spec, brief, order, pack, caps):
@@ -326,7 +349,7 @@ def cmd_open(args):
     seats = cfg["sizes"][size]["seats"]
     rng = random.SystemRandom()
     orders = {}
-    pack = build_pack(root, brief["sources"], cfg["caps"]["pack_lines"])
+    pack, shown, cut = build_pack(root, brief["sources"], cfg["caps"]["pack_lines"])
     for seat in seats:
         order = brief["options"][:]
         rng.shuffle(order)
@@ -336,9 +359,11 @@ def cmd_open(args):
     save(folder, "prior.json", {"lean": brief["lean"]})
     save(folder, "meta.json", {"slug": slug, "size": size, "facts": facts, "forced": bool(forced), "root": os.path.realpath(root),
                                "created": datetime.date.today().isoformat(), "seats": seats, "orders": orders,
-                               "options": brief["options"], "sources": [s[0] for s in brief["sources"]],
+                               "options": brief["options"], "sources": shown,
                                "question": brief["question"], "stakes": brief["stakes"]})
     print(f"folder: {folder}\nsize: {size}")
+    if cut:
+        print(f"excerpts: cut at {cfg['caps']['pack_lines']} lines, so no advisor was handed {', '.join(cut)}")
     earlier = index_lines(home)
     if earlier:
         print("earlier councils here:\n" + "\n".join(earlier))
@@ -647,6 +672,8 @@ def cmd_tally(args):
             claims.append(f"- reviewer {n} picks `{review_picks[str(n)]}`, moved by {mapping[str(n)][mover]}")
     split = len(set(picks.values())) > 1
     counts = {key: sum(1 for p in picks.values() if p == key) for key in keys + ["none"]}
+    agreement = ("The seats are split: the verdict needs a Dissent." if split else
+                 "The seats agree: say what could still be wrong. A verdict against them needs a Dissent.")
     count_line = ", ".join(f"`{key}` {n}" for key, n in counts.items() if n)
     options = "\n".join(f"- `{key}`: {text}" for key, text in meta["options"])
     packet = f"""# Council packet: {meta['slug']}
@@ -683,7 +710,7 @@ You chair this council. Decide from what is below: the evidence first, the count
 
 ## Picks (a count, not a rule)
 
-Advisors: {count_line}. {'The seats are split: the verdict needs a Dissent.' if split else 'The seats agree: say what could still be wrong.'}
+Advisors: {count_line}. {agreement}
 
 ## Store the verdict
 
@@ -722,8 +749,11 @@ def check_verdict(text, folder, meta, cfg):
         errors.append(f"## Why cites evidence the packet does not have: {', '.join(unknown)}")
     if not re.match(r"^(low|medium|high)\b", parts.get("confidence", ""), re.I):
         errors.append("## Confidence must start with low, medium or high")
-    if tally["split"] and not re.search(r"\b(" + "|".join(meta["seats"]) + r")\b", parts.get("dissent", ""), re.I):
-        errors.append("the seats were split: ## Dissent must name the seat that disagrees")
+    against = [seat for seat, pick in tally["picks"].items() if match and pick != match.group(1)]
+    if match and match.group(1) == "decide-after":  # nobody can pick it, so it goes against a seat only when they split
+        against = meta["seats"] if tally["split"] else []
+    if against and not re.search(r"\b(" + "|".join(against) + r")\b", parts.get("dissent", ""), re.I):
+        errors.append(f"## Dissent must name a seat that picked something else: {', '.join(against)}")
     if len(re.findall(r"^\s*(?:-|\d+\.)\s+\S", parts.get("first step", ""), re.M)) > 1:
         errors.append("## First step is one thing, not a list")
     cap = cfg["caps"]["verdict_words"]
