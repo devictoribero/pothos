@@ -286,25 +286,35 @@ def step_lengths(script, seconds):
 
 
 def stage_summary(path):
-    """The comment a stage file opens with: what the viewer will see and what is not real. None when it has none."""
+    """The comment a stage file opens with: what the viewer will see and what is not real. None when it has none.
+    Only what comes before the first line of code counts, imports aside: `/*` further down can be part of a glob."""
     try:
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
     except OSError:
         return None
-    for block in re.findall(r"/\*+(.*?)\*/", text, re.S):
-        lines = [re.sub(r"^\s*\*? ?", "", line).rstrip() for line in block.strip().splitlines()]
-        summary = "\n".join(line for line in lines if line)
+    while True:
+        text = text.lstrip()
+        block = re.match(r"/\*+(.*?)\*/", text, re.S)
+        lines = re.match(r"(?:[ \t]*(?://|#).*(?:\n|$))+", text)
+        skipped = block or lines or re.match(r"(?:import\b[^'\";=(]*)?(['\"]).*?\1;?", text)
+        if not skipped or not skipped.group(0):
+            return None
+        said = block.group(1).strip().splitlines() if block else lines.group(0).splitlines() if lines else []
+        said = [re.sub(r"^\s*(?:\*(?!/)|//+|#) ?" if lines else r"^\s*\*? ?", "", line).rstrip() for line in said
+                if not (lines and re.match(r"\s*(?:#!|//+ ?(?:@ts-|eslint-)|/// ?<|# ?(?:@ts-|eslint-))", line))]
+        summary = "\n".join(line for line in said if line)
         if summary and not summary.startswith("eslint-"):
             return summary
-    lines = []
-    for line in text.splitlines():
-        match = re.match(r"\s*(?://|#)(?!!| ?@ts-| ?eslint-)\s?(.*)", line)
-        if match:
-            lines.append(match.group(1).rstrip())
-        elif lines:
-            break
-    return "\n".join(lines) or None
+        text = text[skipped.end():]
+
+
+def file_hash(path):
+    """What a file holds right now, or None without one."""
+    if not path or not os.path.isfile(path):
+        return None
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
 
 
 def render_script(script, seconds=None, stage_note=None, starts=None):
