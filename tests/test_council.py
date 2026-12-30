@@ -244,6 +244,31 @@ class CouncilTest(unittest.TestCase):
             for seat in seats:
                 self.assertNotRegex(answers, rf"(?i)\b{seat}\b")
 
+    def test_packets_keep_citations_and_paths_that_use_a_seat_name(self):
+        self.put("src/consumer.py", "class Consumer(KafkaBase):\n")
+        folder = self.folder(self.open())
+        text = answer(extra="Data, security, migration: none found\nAs the Consumer I would read `operator` in src/consumer.py.",
+                      evidence=['- src/consumer.py:1 "class Consumer(KafkaBase)"', '- src/purge.py:2 "pets = pet_repository.find"'])
+        for seat in self.meta(folder)["seats"]:
+            self.assertEqual(self.run_script("answer", folder, seat, stdin=text).stdout.strip(), "stored")
+        self.run_script("review", folder)
+        with open(os.path.join(folder, "reviews", "packet-1.md")) as fh:
+            packet = fh.read()
+        self.assertEqual(packet.count('- src/consumer.py:1 "class Consumer(KafkaBase)"'), 5)
+        self.assertEqual(packet.count("As the an advisor I would read `operator` in src/consumer.py."), 5)
+
+    def test_a_second_review_keeps_the_letters_and_lists_who_is_missing(self):
+        folder = self.folder(self.open())
+        self.seat_all(folder)
+        self.run_script("review", folder)
+        with open(os.path.join(folder, "mapping.json")) as fh:
+            before = fh.read()
+        self.run_script("critique", folder, "2", stdin=critique())
+        again = self.run_script("review", folder)
+        self.assertEqual(re.findall(r"spawn: reviewer (\d)", again.stdout), ["1", "3"])
+        with open(os.path.join(folder, "mapping.json")) as fh:
+            self.assertEqual(fh.read(), before)
+
     def test_critique_shape_is_checked(self):
         folder = self.folder(self.open())
         self.seat_all(folder)
@@ -268,6 +293,22 @@ class CouncilTest(unittest.TestCase):
         self.seat_all(folder)
         self.run_script("review", folder)
         self.assertIn("no stored critique", self.run_script("tally", folder).stdout)
+
+    def test_tally_uses_the_citations_as_they_were_when_stored(self):
+        folder = self.folder(self.open())
+        self.seat_all(folder)
+        self.run_script("review", folder)
+        self.run_script("critique", folder, "1", stdin=critique())
+        self.run_script("critique", folder, "2", stdin=critique())
+        guess = critique(claim="unverified").replace("from pets import Pet", "words that are nowhere")
+        self.assertEqual(self.run_script("critique", folder, "3", stdin=guess).stdout.strip(), "stored")
+        self.put("src/purge.py", "# rewritten while the council ran\n")
+        done = self.run_script("tally", folder)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        with open(os.path.join(folder, "packet.md")) as fh:
+            packet = fh.read()
+        self.assertIn('`src/purge.py:2` "pets = pet_repository.find"', packet)
+        self.assertNotIn("words that are nowhere", packet)
 
     def test_full_tally_names_who_made_the_doubted_claim_and_spawns_a_chair(self):
         folder = self.finished_full()

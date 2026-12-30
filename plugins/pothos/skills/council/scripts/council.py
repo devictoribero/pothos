@@ -16,7 +16,8 @@ Usage:
                                     decision): none, light or full. Then checks the brief, creates the folder
                                     and writes one prompt per seat. Prints the agents to spawn.
   council.py answer FOLDER SEAT     an advisor stores its answer (stdin); refused until its shape is valid
-  council.py review FOLDER          full only: shuffles the answers into anonymous packets, one per reviewer
+  council.py review FOLDER          full only: shuffles the answers into anonymous packets, one per reviewer; run
+                                    again, it keeps them and lists the reviewers still to answer
   council.py critique FOLDER N      a reviewer stores its critique (stdin)
   council.py tally FOLDER           builds the chair's packet: evidence, checked claims, positions, picks last
   council.py verdict FOLDER         the chair stores the verdict (stdin); validated, then `check` runs
@@ -409,7 +410,7 @@ def cmd_answer(args):
         raise Refused([f"`{seat}` has no seat in this council: {', '.join(meta['seats'])}"])
     if os.path.isfile(os.path.join(folder, "mapping.json")):
         raise Refused(["the review has started: answers are closed"])
-    text, errors = stdin_or_refuse(), []
+    text, errors, cited = stdin_or_refuse(), [], []
     keys = [key for key, _ in meta["options"]]
     parts = sections(text)
     if not pick_of(text, keys):
@@ -425,11 +426,12 @@ def cmd_answer(args):
     if count > cap:
         errors.append(f"{count} words outside the evidence; the cap is {cap}")
     try:
-        check_citations(parts.get("evidence", ""), meta["root"], 2, meta["sources"], files=2)
+        cited = check_citations(parts.get("evidence", ""), meta["root"], 2, meta["sources"], files=2)
     except Refused as refusal:
         errors += refusal.reasons
     if errors:
         raise Refused(errors)
+    save(folder, f"answers/{seat}.json", cited)
     write(folder, f"answers/{seat}.md", text.strip())
     print("stored")
     return 0
@@ -442,7 +444,11 @@ def missing_answers(folder, meta):
 
 
 def scrub(text, seats):
-    return re.sub(r"\b(" + "|".join(seats) + r")\b", "an advisor", text, flags=re.I)
+    """The answer without the seat names, which would tell a reviewer who wrote it. The evidence, paths and code keep
+    every word: `consumer` and `operator` name files and classes too, and the reviewer has to find them."""
+    name = re.compile(r"(?<![\w./`-])(" + "|".join(seats) + r")(?![\w/`-]|\.\w)", re.I)
+    pieces = re.split(r"^(##\s+Evidence\s*$.*?)(?=^##\s|\Z)", text, flags=re.M | re.S | re.I)
+    return "".join(piece if i % 2 else name.sub("an advisor", piece) for i, piece in enumerate(pieces))
 
 
 def review_prompt(folder, n, meta, lettered, cfg):
@@ -505,8 +511,11 @@ def cmd_review(args):
     missing = missing_answers(folder, meta)
     if missing:
         raise Refused([f"no stored answer yet from: {', '.join(missing)}"])
-    rng, mapping = random.SystemRandom(), {}
+    rng = random.SystemRandom()
+    mapping = load(folder, "mapping.json") if os.path.isfile(os.path.join(folder, "mapping.json")) else {}
     for n in range(1, count + 1):
+        if str(n) in mapping:  # drawn on an earlier run: the critiques already stored name answers by these letters
+            continue
         seats = meta["seats"][:]
         rng.shuffle(seats)
         letters = [chr(ord("A") + i) for i in range(len(seats))]
@@ -514,8 +523,10 @@ def cmd_review(args):
         lettered = [(letter, scrub(read(folder, f"answers/{seat}.md"), meta["seats"])) for letter, seat in zip(letters, seats)]
         write(folder, f"reviews/packet-{n}.md", review_prompt(folder, n, meta, lettered, cfg))
     save(folder, "mapping.json", mapping)
-    print_spawns(folder, [(str(n), f"reviews/packet-{n}.md") for n in range(1, count + 1)], cfg["models"]["reviewer"], "reviewer")
-    print(f'next: spawn them all in one message; when each has replied `stored`, run: python3 "{SCRIPT}" tally "{folder}"')
+    waiting = [n for n in range(1, count + 1) if not os.path.isfile(os.path.join(folder, "reviews", f"critique-{n}.md"))]
+    print_spawns(folder, [(str(n), f"reviews/packet-{n}.md") for n in waiting], cfg["models"]["reviewer"], "reviewer")
+    first = "spawn them all in one message; when each has replied `stored`, " if waiting else "every review is stored; "
+    print(f'next: {first}run: python3 "{SCRIPT}" tally "{folder}"')
     return 0
 
 
@@ -550,13 +561,14 @@ def cmd_critique(args):
     count = words(parts.get("claim most likely false", "")) + words(parts.get("missed by all", ""))
     if count > cap:
         errors.append(f"{count} words outside the evidence; the cap is {cap}")
-    if claim and claim.group(1) != "unverified":
-        try:
-            check_citations(parts.get("check", ""), meta["root"], 1)
-        except Refused as refusal:
-            errors += [f"a claim called {claim.group(1)} needs its check: {r}" for r in refusal.reasons]
+    cited, checked = [], bool(claim) and claim.group(1) != "unverified"
+    try:
+        cited = check_citations(parts.get("check", ""), meta["root"], 1 if checked else 0)
+    except Refused as refusal:
+        errors += [f"a claim called {claim.group(1)} needs its check: {r}" for r in refusal.reasons] if checked else []
     if errors:
         raise Refused(errors)
+    save(folder, f"reviews/critique-{n}.json", cited)
     write(folder, f"reviews/critique-{n}.md", text.strip())
     print("stored")
     return 0
@@ -602,6 +614,8 @@ def cmd_tally(args):
     if reviewers and (not mapping or absent):
         raise Refused(["run review first" if not mapping else f"no stored critique yet from reviewer: {', '.join(absent)}"])
 
+    # The citations as they were verified when each text was stored: the working tree can change while the council runs,
+    # and by now a refusal could not be fixed, because the answers are closed.
     evidence, ids = [], {}
 
     def cite(rel, number, quote, who):
@@ -615,7 +629,7 @@ def cmd_tally(args):
         text = read(folder, f"answers/{seat}.md")
         parts = sections(text)
         picks[seat] = pick_of(text, keys)
-        refs = [cite(rel, number, quote, seat) for rel, number, quote in check_citations(parts["evidence"], meta["root"], 0)]
+        refs = [cite(rel, number, quote, seat) for rel, number, quote in load(folder, f"answers/{seat}.json")]
         positions.append(f"### {seat} (picks `{picks[seat]}`; cites {', '.join(refs)})\n\n{parts['position']}\n\n"
                          f"Would change its mind: {parts['would change my mind']}")
     claims, missed, review_picks = [], [], {}
@@ -624,7 +638,7 @@ def cmd_tally(args):
         parts = sections(text)
         about = mapping[str(n)][re.search(r"^Doubt:\s*(\S+)", text, re.M).group(1)]
         status = re.search(r"^Claim:\s*(\S+)", text, re.M).group(1)
-        refs = [cite(rel, number, quote, f"reviewer {n}") for rel, number, quote in check_citations(parts.get("check", ""), meta["root"], 0)]
+        refs = [cite(rel, number, quote, f"reviewer {n}") for rel, number, quote in load(folder, f"reviews/critique-{n}.json")]
         claims.append(f"- **{status}**, said by {about}: {squash(parts['claim most likely false'])}" + (f" ({', '.join(refs)})" if refs else ""))
         missed += [squash(m.group(1)) for m in re.finditer(r"^\s*-\s+(.+)$", parts["missed by all"], re.M)]
         review_picks[str(n)] = pick_of(text, keys)
