@@ -217,6 +217,41 @@ def package_manager(root):
     return next((pm for lock, pm in LOCKFILES if os.path.exists(os.path.join(root, lock))), None)
 
 
+def pnpm_patterns(path):
+    """The `packages` list of pnpm-workspace.yaml: block items, indented or not, with or without a comment, or one line
+    in brackets. Only that list is read, so no YAML parser is needed."""
+    patterns, inside = [], False
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = re.sub(r"(^|\s)#.*", "", line).rstrip()
+            opened = re.match(r"^packages\s*:\s*(?:\[(.*)\])?$", line)
+            item = re.match(r"^\s*-\s*(.+)$", line)
+            if opened:
+                inside = opened.group(1) is None
+                patterns += (opened.group(1) or "").split(",")
+            elif inside and item:
+                patterns.append(item.group(1))
+            elif line and not line.startswith((" ", "\t")):
+                inside = False
+    return [p.strip(" '\"") for p in patterns if p.strip(" '\"")]
+
+
+def workspace_regex(pattern):
+    """A workspace pattern over folder paths: `*` stays in one folder, `**` crosses any number of them."""
+    escaped = re.escape(pattern.removeprefix("./").rstrip("/"))
+    for glob_text, regex in ((r"\*\*/", "(?:.*/)?"), (r"/\*\*", "(?:/.*)?"), (r"\*\*", ".*"), (r"\*", "[^/]*")):
+        escaped = escaped.replace(glob_text, regex)
+    return re.compile(f"^{escaped}$")
+
+
+def package_folders(root):
+    """Every folder with a package.json that is not an installed dependency."""
+    for base, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d != "node_modules" and not d.startswith("."))
+        if "package.json" in files:
+            yield os.path.relpath(base, root)
+
+
 def workspace_dirs(root, pkg):
     """The root and every workspace package folder, as repository-relative paths."""
     patterns = []
@@ -226,26 +261,17 @@ def workspace_dirs(root, pkg):
     patterns += [w for w in workspaces if isinstance(w, str)]
     yaml = os.path.join(root, "pnpm-workspace.yaml")
     if os.path.isfile(yaml):
-        with open(yaml, encoding="utf-8") as fh:
-            in_packages = False
-            for line in fh:
-                if re.match(r"^packages\s*:", line):
-                    in_packages = True
-                    continue
-                if in_packages:
-                    item = re.match(r"^\s+-\s*['\"]?([^'\"#]+?)['\"]?\s*$", line)
-                    if item:
-                        patterns.append(item.group(1).strip())
-                    elif line.strip() and not line.startswith((" ", "\t")):
-                        in_packages = False
-    folders = ["."]
-    for pattern in patterns:
-        if pattern.startswith("!"):
-            continue
-        for match in sorted(glob.glob(os.path.join(root, pattern))):
-            if os.path.isfile(os.path.join(match, "package.json")):
-                folders.append(os.path.relpath(match, root))
-    return folders
+        patterns += pnpm_patterns(yaml)
+    out = [workspace_regex(p[1:]) for p in patterns if p.startswith("!")]
+    folders = []
+    for pattern in (p for p in patterns if not p.startswith("!")):
+        if "**" in pattern:
+            matches = [f for f in package_folders(root) if workspace_regex(pattern).match(f)]
+        else:
+            matches = [os.path.relpath(m, root) for m in sorted(glob.glob(os.path.join(root, pattern)))
+                       if os.path.isfile(os.path.join(m, "package.json"))]
+        folders += [m for m in matches if not any(regex.match(m) for regex in out)]
+    return list(dict.fromkeys([".", *folders]))
 
 
 def installed_version(root, folder, name):
@@ -281,11 +307,22 @@ def inventory(root, only=None, exclude=None):
                 entry = entries.setdefault(name, {"name": name, "declared": [], "installed": version, "installed_at": where,
                                                    "runtime": False, "selected": not only or name in only,
                                                    "excluded": any(fnmatch.fnmatch(name, p) for p in (exclude or [])) and not (only and name in only)})
-                entry["declared"].append({"package": folder, "section": section, "range": spec})
+                entry["declared"].append({"package": folder, "section": section, "range": spec, "installed": version, "installed_at": where})
                 entry["runtime"] = entry["runtime"] or section == "dependencies"
                 if entry["installed"] is None and version:
                     entry["installed"], entry["installed_at"] = version, where
     return entries
+
+
+def settle_installed(entries, audit):
+    """Workspaces can install different versions of one package. Judge it by the lowest one an advisory covers, else by
+    the lowest: the first one found would hide a vulnerable copy behind an up-to-date one."""
+    for name, entry in entries.items():
+        rows = sorted((d for d in entry["declared"] if parse(d["installed"] or "")), key=lambda d: key(d["installed"]))
+        advisories_here = ((audit or {}).get(name) or {}).get("advisories") or []
+        covered = [d for d in rows if any(a["range"] and satisfies(d["installed"], a["range"]) for a in advisories_here)]
+        for row in (covered or rows)[:1]:
+            entry["installed"], entry["installed_at"] = row["installed"], row["installed_at"]
 
 
 def lockfile_in_sync(root, pkg):
@@ -822,6 +859,7 @@ def _plan(root, data, pkg, entries, settings, today):
     record["sources"]["policy"] = {"path": settings["policy"], "note": note}
     audit, audit_error = advisories(root, pm)
     record["sources"]["audit"] = {"command": f"{pm} audit --json" if pm else None, "error": audit_error, "packages": sorted(audit or {})}
+    settle_installed(entries, audit)
     pulls, gh_error = open_pull_requests(root, settings["label"])
     record["sources"]["pull_requests"] = {"label": settings["label"], "error": gh_error, "count": len({p["number"] for p in pulls or []})}
     record["open_pull_requests"] = pulls or []
