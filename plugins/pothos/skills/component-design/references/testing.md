@@ -26,7 +26,9 @@ Before redesigning, **pin current behavior** with tests through the public API: 
 ## Running
 
 - `scripts/verify.sh <project-dir> [overlay-dir]` copies the project to a scratch folder, links `node_modules` package by package (linking the whole folder lets Vite write caches into the original), lays your files over it, and runs the project's type-check and tests. The original is never modified.
+- With an overlay, only the overlay's test files run (every test when the overlay has none).
 - Without a project, `scripts/verify.sh --minimal <overlay-dir>` builds a throwaway React 18 + TypeScript + Vitest + Testing Library project.
+- `scripts/lint.py <src> --business-words <the domain's words>` flags imports that point the wrong way (a primitive importing a feature, domain, DTO or data module; a feature reaching into another feature's internals), business words in primitive props, and names off the vocabulary (`isOpen`, `onSelect`, `selectedId`, `default` as a value, `id` as an item's identity).
 - If you could not run something, the first line of your summary says so.
 - **CSS behavior** (sticky, overflow, layering, stretched hit areas): assert the DOM facts it depends on, and look at it in a real browser or a headless screenshot. jsdom doesn't lay out, and specificity bugs pass in jsdom.
 

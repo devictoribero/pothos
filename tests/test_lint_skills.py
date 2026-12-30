@@ -42,6 +42,16 @@ class CheckSkillsTest(unittest.TestCase):
             fh.write("See `references/gone.md`.\n")
         self.assertEqual(lint.check_skills(), ["skills/theirs/SKILL.md: references missing file references/gone.md"])
 
+    def test_a_skill_with_few_but_long_lines_is_reported_too(self):
+        self.plugin({"ours": 1, "theirs": 1}, vendored=["theirs"])
+        for name in ("ours", "theirs"):
+            with open(os.path.join(lint.PLUGIN, "skills", name, "SKILL.md"), "a") as fh:
+                fh.write("word " * 3000)
+        errors = lint.check_skills()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("skills/ours/SKILL.md: 15", errors[0])
+        self.assertIn("characters, max 12000", errors[0])
+
 
 class CheckHooksTest(unittest.TestCase):
     def setUp(self):

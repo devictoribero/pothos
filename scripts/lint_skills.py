@@ -6,6 +6,8 @@ Checks:
 - The description fits in 1024 characters and SKILL.md stays under 300 lines (a pinned third-party
   copy keeps the length its author gave it, since it is never edited here).
 - Files referenced as references/... or scripts/... from SKILL.md exist.
+- The SKILL.md of Pothos's own skills stays under 12000 characters: its paragraphs are single long lines, so the line
+  count alone never told how much a session reads.
 - hooks/hooks.json parses, and every script a hook command names under ${CLAUDE_PLUGIN_ROOT} exists.
 - No file under the plugin matches scripts/forbidden-terms.txt.
 
@@ -18,6 +20,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLUGIN = os.path.join(ROOT, "plugins", "pothos")
+MAX_SKILL_CHARACTERS = 12000
 MAX_SKILL_LINES = 300
 MAX_DESCRIPTION = 1024
 TEXT_EXTENSIONS = (".md", ".json", ".py", ".sh", ".yaml", ".yml", ".txt")
@@ -69,6 +72,8 @@ def check_skills():
         lines = text.count("\n") + 1
         if lines > MAX_SKILL_LINES and skill_dir not in vendored:
             errors.append(f"skills/{name}/SKILL.md: {lines} lines, max {MAX_SKILL_LINES}; move detail to references/")
+        if len(text) > MAX_SKILL_CHARACTERS and skill_dir not in vendored:
+            errors.append(f"skills/{name}/SKILL.md: {len(text)} characters, max {MAX_SKILL_CHARACTERS}; move detail to references/")
         local_refs = set()
         for match in re.finditer(r"[^\s`'\"(]*?\b((?:references|scripts)/[\w./-]+\.\w+)", text):
             if "vendor/" not in match.group(0):  # files inside pinned third-party copies are checked by vendor.json
