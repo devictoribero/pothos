@@ -43,7 +43,7 @@ import sys
 
 SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "contract.schema.json")
 # Paths that must already exist in the repository.
-PATH_FIELDS = ("docs.glossary", "docs.decisions", "docs.specs", "run.login", "pr.template", "demo.config", "demo.specs")
+PATH_FIELDS = ("docs.glossary", "docs.decisions", "docs.specs", "run.login", "run.capture.doc", "pr.template", "demo.config", "demo.specs")
 # Folders a skill creates on first use: they must be relative and inside the repo, but may not exist yet.
 CREATED_LATER_FIELDS = ("tracker.path", "docs.prd", "deps.policy")
 CASE_INSENSITIVE_HOSTS = ("github.com", "gitlab.com", "bitbucket.org")
@@ -296,7 +296,7 @@ def path_errors(data, root):
     standards = lookup(data, "review.standards")
     if isinstance(standards, list):
         checks += [(f"review.standards[{i}]", rel) for i, rel in enumerate(standards)]
-    for key in ("ui.components", "ui.tokens", "ui.locales"):
+    for key in ("ui.components", "ui.tokens", "ui.screens", "ui.locales"):
         items = lookup(data, key)
         if isinstance(items, list):
             checks += [(f"{key}[{i}]", rel) for i, rel in enumerate(items)]
@@ -304,7 +304,8 @@ def path_errors(data, root):
     if isinstance(apps, list):
         checks += [(f"run.apps[{i}].path", app.get("path")) for i, app in enumerate(apps) if isinstance(app, dict)]
         for i, app in enumerate(apps):
-            for key in ("components", "tokens", "locales"):
+            checks.append((f"run.apps[{i}].capture.doc", lookup(app, "capture.doc")))
+            for key in ("components", "tokens", "screens", "locales"):
                 items = lookup(app, f"ui.{key}") if isinstance(app, dict) else None
                 if isinstance(items, list):
                     checks += [(f"run.apps[{i}].ui.{key}[{j}]", rel) for j, rel in enumerate(items)]
