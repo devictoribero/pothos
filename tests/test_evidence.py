@@ -357,6 +357,29 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("no devices", result.stderr)
 
+    def test_draft_pairs_the_captures_and_quotes_the_verify_line(self):
+        self.contract({})
+        self.commit("one.txt")
+        out = self.run_script("dir").stdout.strip()
+        for name in ("before-home-es.png", "after-home-es.png", "after-cart.png", "notes.txt"):
+            open(os.path.join(out, name), "w").close()
+        os.utime(os.path.join(out, "before-home-es.png"), (1, 1))
+        result = self.run_script("draft")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertIn('| home-es | <img src="before-home-es.png" width="280"> | <img src="after-home-es.png" width="280"> |', result.stdout)
+        self.assertIn('| cart | not captured | <img src="after-cart.png" width="280"> |', result.stdout)
+        self.assertIn("**Checked:** not verified: no full receipt for", result.stdout)
+        self.assertIn("**Not shown:** cart: no before capture", result.stdout)
+        os.utime(os.path.join(out, "after-cart.png"), (1, 1))
+        self.assertIn("capture again unless the commit cannot change them: after-cart.png", self.run_script("draft").stderr)
+
+    def test_draft_without_captures_leaves_the_table_out(self):
+        self.contract({})
+        self.commit("one.txt")
+        out = self.run_script("draft").stdout
+        self.assertNotIn("| Before |", out)
+        self.assertIn("- **Before:** <what was wrong", out)
+
     def test_usage_errors_exit_64(self):
         self.assertEqual(self.run_script().returncode, 64)
         self.assertEqual(self.run_script("shot", "http://x").returncode, 64)

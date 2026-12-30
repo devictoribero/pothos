@@ -16,6 +16,7 @@ Usage:
                                                    headless browser screenshot into the evidence folder
   evidence.py sim NAME                             screenshot of the booted iOS simulator
   evidence.py emu NAME                             screenshot of the running Android emulator (ANDROID_SERIAL picks one)
+  evidence.py draft                                print evidence.md with the captures paired and the verify line filled in
   evidence.py upload FILE [FILE ...]               upload to this month's pr-evidence release, print markdown
 
 Evidence lives in $POTHOS_HOME/evidence/<host>/<owner>/<repo>/<branch>/, never in the repository.
@@ -455,7 +456,39 @@ def emu(root, name):
 
 
 RELEASE_STORE = "github-release"
+IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 VIDEO = (".mp4", ".mov", ".webm")
+
+
+def draft(root):
+    """evidence.md with everything a script can fill: one row per capture pair, the line `verify.py check` prints, and
+    what is missing. What the change does is left in angle brackets. A capture taken before HEAD was committed may
+    show older code, so each one is named on stderr."""
+    out = folder(root)
+    images = sorted(f for f in os.listdir(out) if f.lower().endswith(IMAGES))
+    pairs = {}
+    for name in images:
+        side, _, state = os.path.splitext(name)[0].partition("-")
+        if side in ("before", "after") and state:
+            pairs.setdefault(state, {})[side] = name
+    committed = int(contract.git(["log", "-1", "--format=%ct"], root) or 0)
+    stale = [n for n in images if not n.startswith("before-") and os.path.getmtime(os.path.join(out, n)) < committed]
+    if stale:
+        print(f"captured before HEAD was committed, so capture again unless the commit cannot change them: {', '.join(stale)}",
+              file=sys.stderr)
+    verify = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "verify", "scripts", "verify.py")
+    check = subprocess.run([sys.executable, verify, "check"], cwd=root, capture_output=True, text=True)
+    missing = [f"{state}: no {side} capture, <why>" for state, pair in pairs.items() for side in ("before", "after") if side not in pair]
+    lines = ["## Evidence", ""]
+    if pairs:
+        lines += ["| Screen · state | Before | After |", "|---|---|---|"]
+        lines += [f"| {state} | " + " | ".join(f'<img src="{pair[side]}" width="280">' if side in pair else "not captured"
+                                             for side in ("before", "after")) + " |" for state, pair in pairs.items()] + [""]
+    lines += ["- **Before:** <what was wrong, with the failing output>", "  **After:** <what is right now, with the passing output>",
+              f"- **Checked:** {(check.stdout or check.stderr).strip()}",
+              f"- **Not shown:** {'; '.join(missing) or '<anything you could not capture and why, or remove this line>'}"]
+    print("\n".join(lines))
+    return 0
 
 
 def gh(args):
@@ -546,6 +579,8 @@ def main(argv):
         return sim(root, rest[0])
     if cmd == "emu" and len(rest) == 1:
         return emu(root, rest[0])
+    if cmd == "draft" and not rest:
+        return draft(root)
     if cmd == "upload" and rest:
         return upload(root, rest)
     print(f"usage error; run {os.path.basename(__file__)} --help", file=sys.stderr)
