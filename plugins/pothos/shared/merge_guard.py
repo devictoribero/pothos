@@ -20,6 +20,9 @@ out tool results, skill text, pasted content and harness notes), so a ticket, a 
 log cannot authorize anything by asking. It blocks when it cannot read the transcript. `--ticket` passes:
 the gate checks the ticket's `Merge: auto` line.
 
+A push it lets through gets a note, never a block, when verify's receipts say the commit about to be pushed has not
+passed the contract's gate: the agent reads it before the push instead of finding out from a red check minutes later.
+
 It reads the hook input on stdin and exits 2, with the reason on stderr, to block the command; it exits 0
 for everything else, including any error of its own, so a bug here never stops other work.
 It covers the direct commands: `gh pr merge` into the base branch, the REST and GraphQL merge calls through
@@ -62,6 +65,10 @@ DEMO_WORDS = ("approve the demo's narration", "show them the script and wait for
               "Show the person the script and ask them to run the command themselves.")
 # Text a user message carries that the person did not type: pasted material and notes from the harness.
 NOT_TYPED = re.compile(r"<(pasted_content|system-reminder|system_instruction)\b[^>]*>.*?</\1>", re.S)
+# A push that publishes no commit of this branch (a deletion, tags), or a command that runs the gate itself.
+NOT_A_WORK_PUSH = re.compile(r"\s(--delete|-d|--tags|--dry-run|-n)\b|\s:\S|\bverify\.py\b|\bpush\b.*\srefs/tags/", re.S)
+PUSH_FOLDER = re.compile(r"^\s*cd\s+(\S+)\s*(?:&&|;|\n)|\bgit\s+-C\s+(\S+)\s+push\b")
+VERIFY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skills", "verify", "scripts", "verify.py")
 DEFAULT_LABEL = "auto-merge"
 DEFAULT_BASE = "main"
 
@@ -324,6 +331,23 @@ def reason(command, cwd, transcript=None):
     return None
 
 
+def push_note(command, cwd):
+    """What the agent should know before this push: the line `verify.py check` prints when the gate has not passed for
+    HEAD. None for a push of something else, a verified commit, or a repository verify does not gate."""
+    if not PUSH.search(command) or NOT_A_WORK_PUSH.search(command):
+        return None
+    for first_cd, dash_c in PUSH_FOLDER.findall(command):
+        cwd = os.path.join(cwd, os.path.expanduser((first_cd or dash_c).strip("\"'")))
+    try:
+        out = subprocess.run([sys.executable, VERIFY, "check"], cwd=cwd, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 1 or not out.stdout.startswith("not verified:"):
+        return None
+    return (f"{out.stdout.strip()}. This push goes ahead. If it delivers finished work, run /pothos:verify on this commit "
+            "now and push again only when it passes; for work in progress, say in the pull request that it is not verified.")
+
+
 def main():
     try:
         event = json.load(sys.stdin)
@@ -336,6 +360,12 @@ def main():
     if why:
         print(why, file=sys.stderr)
         return 2
+    try:
+        note = push_note(command, event.get("cwd") or os.getcwd())
+        if note:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": note}}))
+    except Exception:  # a note is never worth an error
+        pass
     return 0
 
 

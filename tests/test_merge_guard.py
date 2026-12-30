@@ -283,6 +283,49 @@ class MergeGuardTest(unittest.TestCase):
     def test_the_label_message_points_at_authorize(self):
         self.assertIn("merge_gate.py authorize", self.guard("gh pr edit 7 --add-label auto-merge").stderr)
 
+    def commit(self):
+        with open(os.path.join(self.repo, "a.txt"), "a") as fh:
+            fh.write("x\n")
+        for args in (["add", "-A"], ["commit", "-q", "-m", "change"]):
+            subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True)
+
+    def note(self, command):
+        result = self.guard(command)
+        self.assertEqual((result.returncode, result.stderr), (0, ""), command)
+        return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"] if result.stdout else ""
+
+    def test_a_push_of_an_unverified_commit_gets_a_note_and_goes_ahead(self):
+        self.commit()
+        self.assertEqual(self.note("git push"), "", "no contract, nothing to verify against")
+        self.contract({"verify": {"full": "true"}})
+        for command in ("git push", "git push -u origin feature", "git add -A && git commit -m x && git push"):
+            self.assertIn("no full receipt", self.note(command), command)
+        for command in ("git push origin --delete old", "git push origin :old", "git push --tags", "git status",
+                        "python3 verify.py run all && git push", "git stash push"):
+            self.assertEqual(self.note(command), "", command)
+
+    def test_the_note_is_about_the_repository_the_push_runs_in(self):
+        self.commit()
+        self.contract({"verify": {"full": "true"}})
+        repo, self.repo = self.repo, self.tmp.name
+        self.assertEqual(self.note("git push"), "")
+        for command in ("cd repo && git push", f"git -C {repo} push", f"cd {self.tmp.name} && git -C repo push"):
+            self.assertIn("no full receipt", self.note(command), command)
+        self.assertEqual(self.note("cd missing && git push"), "")
+
+    def test_a_push_of_a_verified_commit_gets_no_note(self):
+        self.commit()
+        self.contract({"verify": {"full": "true"}})
+        verify = os.path.join(ROOT, "plugins", "pothos", "skills", "verify", "scripts", "verify.py")
+        subprocess.run([sys.executable, verify, "run", "full"], cwd=self.repo, check=True, capture_output=True,
+                       env={**os.environ, "POTHOS_HOME": self.home})
+        self.assertEqual(self.note("git push"), "")
+
+    def test_a_repository_with_its_own_gate_gets_no_note(self):
+        self.commit()
+        self.contract({"workflow": "repo", "verify": {"full": "true"}})
+        self.assertEqual(self.note("git push"), "")
+
     def test_bad_input_never_blocks(self):
         self.assertEqual(self.guard(None, stdin="not json").returncode, 0)
 
