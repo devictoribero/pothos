@@ -97,8 +97,8 @@ Add your own in `~/.config/pothos/standards/*.md`; the hook lists them too.
 
 ```bash
 claude --plugin-dir plugins/pothos      # try changes without reinstalling
-python3 -m unittest discover -s tests              # script tests
-python3 scripts/lint_skills.py                     # skill checks
+python3 scripts/check.py                           # everything CI checks: script tests in parallel, skill lint, manifests
+python3 scripts/check.py verify                    # one test module
 python3 scripts/vendor_sync.py check               # pinned third-party skills behind upstream?
 claude plugin validate plugins/pothos    # manifest checks
 claude plugin eval plugins/pothos --scaffold --allow-tools Bash Write Edit   # evals, costs tokens

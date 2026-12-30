@@ -85,12 +85,16 @@ def listening(port):
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
-def alive(pid):
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
+def alive(pid, patience=5.0):
+    """Whether a process is still there after `patience` seconds: one that was killed stays visible until init reaps it."""
+    deadline = time.monotonic() + patience
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        time.sleep(0.1)
+    return True
 
 
 class DemoTest(unittest.TestCase):
