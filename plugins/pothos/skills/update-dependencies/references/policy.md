@@ -14,7 +14,7 @@ Each entry gets exactly one driver, the strongest that applies, with the evidenc
 
 | Driver | When | Evidence recorded | Who |
 |---|---|---|---|
-| `security` | The audit has an advisory that covers the installed version and a published version escapes it | Advisory ids, severity, whether it reaches runtime (`dependencies`) or only development | Script |
+| `security` | The audit has an advisory that covers the installed version and a published version escapes it, or npm's audit names a newer version that drops a vulnerable package it brings in | Advisory ids, severity, whether it reaches runtime (`dependencies`) or only development, the packages it drops | Script |
 | `eol` | The registry marks the package deprecated | The deprecation message | Script |
 | `drift-exposed` | The installed major line is dead (below) | Last version on the line, its date, days silent | Script |
 | `unblocks` | Named prerequisite of another entry that has its own driver | The blocked entry | Model, recorded with `deps.py update` |

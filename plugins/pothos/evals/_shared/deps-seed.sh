@@ -44,7 +44,7 @@ if args[:1] == ["view"]:
     fields = [a for a in args[2:] if a != "--json"]
     if fields == ["peerDependencies"]:
         print(json.dumps((pkg.get("peers") or {}).get(version, {}))); sys.exit(0)
-    out = {"time": pkg["time"], "dist-tags.latest": pkg["latest"]}
+    out = {"time": pkg["time"], "versions": list(pkg["time"]), "dist-tags.latest": pkg["latest"]}
     if pkg.get("deprecated"): out["deprecated"] = pkg["deprecated"]
     print(json.dumps(out)); sys.exit(0)
 if args[:1] == ["audit"]:
