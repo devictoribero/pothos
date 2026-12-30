@@ -362,7 +362,7 @@ def serve(root, args):
         if answers(url):
             print(f"pid={proc.pid} url={url} log={log_path}")
             return 0
-        time.sleep(1)
+        time.sleep(0.2)
     stop(proc.pid)
     print(f"{url} did not answer in time; stopped the server; log {log_path}", file=sys.stderr)
     return 1
