@@ -52,18 +52,15 @@ Anything the input doesn't settle is written in the contract's Decisions with it
 
 ## Verification
 
-- The contract's minimal and full usages are the first two tests.
-- Every line of the contract's State, Behavior and Accessibility sections has a test with the same words. `scripts/check_contract.py <README.md> <test files…>` lists the lines with no matching test.
-- Every member of a closed set and every failure state renders in a test.
-- Every test has the Given, When, Then structure: the situation in a `describe('given …')`, one plain sentence per `it` (`it('sends it again when the reader presses Retry')`), with setup, action and check separated by blank lines. Names use the product's words so a non-technical person understands them.
-- Tests go through roles, text and real interaction, never class names or handler calls.
-- `scripts/lint.py <src> --business-words <the domain's words>` flags imports that point the wrong way (a primitive importing a feature, domain, DTO or data module; a feature reaching into another feature's internals), business words in primitive props, and names off the vocabulary (`isOpen`, `onSelect`, `selectedId`, `default` as a value, `id` as an item's identity).
-- `scripts/verify.sh <project> [overlay-dir]` runs the project's type-check and tests in a scratch copy, so the project is never modified; with an overlay, its `src/` is laid over the copy and only the overlay's test files run (every test when the overlay has none). Without a project, `scripts/verify.sh --minimal <dir>` builds a minimal one.
-- The preview shows **every state** the product needs side by side, rendered from the real components: loading, empty, failed, failed after retry, long and missing content, and each member of each closed set. A state that exists only in code is invisible to the reviewer.
-- When behavior lives in CSS (sticky, overflow, layering), also look at it in a real browser or a headless screenshot: jsdom doesn't lay out.
-- Look at layouts narrow as well as wide: at 390 px (a viewport, or a 390 px container when the browser will not shrink) the page never scrolls sideways, every control stays reachable and text wraps; a box that scrolls by design (a wide table) scrolls inside its own bounds. The preview includes one 390 px wide container, so the reviewer sees it: panes and toolbars that only work wide are not done.
+Done means every line here holds. `references/testing.md` says how, and what each script flags.
 
-Details and tooling: `references/testing.md`. How to write the tests themselves (test data, what to replace, timers, async): the testing standards listed under Coding standards in the session context (`standards/testing.md` in this plugin).
+- **Contract:** the minimal and full usages are the first two tests, and each line under State, Behavior and Accessibility has a test with the same words. `scripts/check_contract.py <README.md> <test files…>` lists the lines without one.
+- **Tests:** given, when, then, in the product's words, through roles, text and real interaction. Every member of a closed set and every failure state renders in one.
+- **Direction and names:** `scripts/lint.py <src> --business-words <the domain's words>` is clean.
+- **Type-check and tests:** `scripts/verify.sh <project> [overlay-dir]` passes in a scratch copy; without a project, `scripts/verify.sh --minimal <dir>`.
+- **Preview:** every state the product needs, side by side, from the real components: loading, empty, failed, failed after retry, long and missing content, each member of each closed set. A state that exists only in code is invisible to the reviewer.
+- **Narrow:** the preview includes one 390 px wide container. There the page never scrolls sideways, every control stays reachable and text wraps; only a box that scrolls by design (a wide table) scrolls, inside its own bounds.
+- **Behavior in CSS** (sticky, overflow, layering): also seen in a real browser or a headless screenshot, since jsdom doesn't lay out.
 
 ## References
 

@@ -48,6 +48,7 @@
 - Every pull request a session opens with `gh pr create` is assigned to the GitHub user who opened it: a `PostToolUse` hook (`shared/pr_assignee.py`) runs `gh pr edit <url> --add-assignee @me`, and asks the agent to do it when that fails.
 - `update-dependencies`: the Rules section of the skill is a fifth shorter. It repeated `references/policy.md` and explained decisions `deps.py` already takes (driver order, maturity window, dead lines); it now keeps what the agent has to do or must never do, and says when to open the policy.
 - `onboard` is now `plant` (`/pothos:plant`); asking to onboard a repository still starts it.
+- `component-design`: the Verification section of the skill is half as long; what each script flags moved to `references/testing.md`, which already told the same rules. `scripts/lint_skills.py` holds the SKILL.md of Pothos's own skills under 12,000 characters, since their paragraphs are single long lines and the 300-line limit never caught one.
 - Renamed from devflow to Pothos: commands are `/pothos:<skill>`, the home folder is `~/.config/pothos` (`POTHOS_HOME`), the contract's default workflow value is `pothos`, and the unattended runner is `pothos-run.py`.
 - Every step of the cycle starts from plain language: `vendor.json` can mark a vendored skill `model_invocable` and append `triggers` to its description, re-applied on every update.
 - Coding standards are read before writing code, not only in review; UI work loads `component-design` first; the contract's new `build.skills` lists repository skills to load before writing code.
