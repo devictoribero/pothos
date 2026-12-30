@@ -30,7 +30,7 @@ Every merge decision goes through `"${CLAUDE_SKILL_DIR}/scripts/merge_gate.py"`.
    ```bash
    python3 "${CLAUDE_SKILL_DIR}/scripts/merge_gate.py" status <n>
    ```
-   It prints the checks, reviews, open threads, mergeability, whether the pull request is a candidate, and a verdict. Exit `5` with an authentication message: run `gh auth status`, report what it says and stop; do not retry.
+   It prints the checks, reviews, open threads and mergeability, a verdict, and a `next:` line with the one action for this pass. Exit `5` with an authentication message: run `gh auth status`, report what it says and stop; do not retry.
 
    When the person authorized the pull request and it does not carry the label yet, add it first, then read the state again:
    ```bash
@@ -38,16 +38,12 @@ Every merge decision goes through `"${CLAUDE_SKILL_DIR}/scripts/merge_gate.py"`.
    python3 "${CLAUDE_SKILL_DIR}/scripts/merge_gate.py" authorize <n> --ticket <path to the ticket>
    ```
    It adds the label and comments on the pull request who authorized it. A hook lets `--quote` through only when the words appear in a message the person typed; when it blocks, ask them to add the label.
-3. **Pick the one action**, in this order:
-   - **Ready:** go to step 5.
-   - **Draft or closed:** nothing to do yourself; say who must act (the author, or `implement-spec` for a draft).
-   - **Unanswered review comments, or a review that requests changes:** follow `references/review-comments.md`. A person's review that requests changes stays a blocker until they re-review: after fixing and replying, report that they must approve or dismiss it.
-   - **A failed check:** read its log (`gh run view <run-id> --log-failed`, the run id is in `gh pr checks <n>`), fix the cause, run the fast check the session context names until it is green, commit, run `verify` (`/pothos:verify`) and push. Never weaken, skip or delete a check.
-   - **Into an integration branch, with no passing verify receipt:** check out the head commit in a worktree and run `verify` (`/pothos:verify`) there; the next pass merges.
-   - **Branch behind the base:** merge the base into the branch (rebase onto it when the contract's method is `rebase`), run `verify`, push.
-   - **Green but not a candidate** (no `pr.auto_merge` in the contract, or no label and no authorization): report that the pull request is ready for a person to merge, or that `/pothos:tend <n> merge` lets the gate merge it.
-   - **Checks running, conflicts, or only waiting left:** do nothing this pass.
-   - **Checks still "not reported yet" on a commit pushed a while ago:** the workflows did not run on it (branch or path filters, or a workflow this branch adds that the checkout you run from lacks). Report it; a person merges.
+3. **Do what `next:` says,** and only that. What each kind of step needs:
+   - **Review threads or a review:** follow `references/review-comments.md`. A person's comment outside a thread is not in the gate's state: read the conversation too, and answer one that asks for a change first.
+   - **A failed check:** read the log it names, fix the cause, run the fast check the session context names until it is green, commit, run `/pothos:verify` and push. Never weaken, skip or delete a check.
+   - **Verify on a commit:** check it out in a worktree and run `/pothos:verify` there.
+   - **Merge it:** go to step 5.
+   - **Leave it, nothing or report:** change nothing and go to step 6.
 4. **After a push,** run the gate again only to report; new checks start running and the next pass picks them up.
 5. **Merge,** only when the verdict was ready:
    ```bash

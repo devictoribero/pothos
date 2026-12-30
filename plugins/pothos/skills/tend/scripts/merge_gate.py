@@ -2,7 +2,8 @@
 """Decide whether a pull request may merge itself, and merge it when it may.
 
 Usage:
-  merge_gate.py status    [PR] [--repo DIR]   print the pull request's state and the verdict; changes nothing
+  merge_gate.py status    [PR] [--repo DIR]   print the pull request's state, the verdict and the next step;
+                                              changes nothing
   merge_gate.py merge     [PR] [--repo DIR]   merge when the verdict is ready, then delete the remote branch
   merge_gate.py authorize [PR] (--quote TEXT | --ticket FILE) [--repo DIR]
                                               add the contract's label for a person who authorized this pull
@@ -30,6 +31,10 @@ The label, the base and the method come only from the trusted merge policy (cont
 contract's `pr` section, or else the committed contract's as the remote's default branch has it, never as the pull
 request's own branch carries it. When there is no trusted section, or the working tree's differs from it, the pull
 request needs a person and `authorize` adds nothing.
+
+The last line of `status`, `next:`, is the one action of this pass, picked from the state by next_step(). A review
+thread whose last comment is an agent's reply from the same account (it starts with the callout every agent comment
+carries) waits for its author, so it blocks the merge but asks nothing of the agent.
 
 Exit codes: 0 ready (status), merged (merge) or labelled (authorize), 1 waiting (checks running, review pending, branch behind),
 2 no contract, 3 not a candidate (or nothing to authorize with), 4 needs a person (changes requested, conflicts with the base,
@@ -59,12 +64,16 @@ WORKFLOWS = os.path.join(".github", "workflows")
 ON_BLOCK = re.compile(r'^"?on"?:[ \t]*([^\n]*)\n((?:[ \t]+[^\n]*\n|[ \t]*\n)*)', re.M)
 EVENTS = re.compile(r"\b(?:push|pull_request|pull_request_target)\b")
 NESTED_EVENT = re.compile(r"^[ \t]+(?:push|pull_request|pull_request_target)[ \t]*:", re.M)
+AGENT_REPLY = re.compile(r"^> \[!NOTE\]\s*\n> 🤖")  # how a comment an agent posted starts (shared/comment_context.py)
+RUN_URL = re.compile(r"/actions/runs/(\d+)")
 # A ticket authorizes its pull request with this line in its header, above the first `## ` section, so a
 # comment appended at the bottom cannot add it.
 TICKET_AUTO = re.compile(r"^merge:[ \t]*auto[ \t]*$", re.I)
 REVIEW_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved } }
+    reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved
+      last: comments(last: 1) { nodes { author { login } body } } } }
     latestOpinionatedReviews(first: 100) { nodes { state author { login __typename } } } } } }"""
 
 
@@ -95,15 +104,26 @@ def fetch(root, number):
     owner, name = owner_repo(pr.get("url"))
     out = json.loads(gh(["api", "graphql", "-f", f"query={REVIEW_QUERY}", "-F", f"owner={owner}",
                          "-F", f"name={name}", "-F", f"number={pr['number']}"], root))
-    node = (((out.get("data") or {}).get("repository") or {}).get("pullRequest") or {})
+    found = out.get("data") or {}
+    node = (found.get("repository") or {}).get("pullRequest") or {}
     threads = node.get("reviewThreads") or {}
-    pr["unresolvedThreads"] = sum(1 for n in threads.get("nodes") or [] if not n.get("isResolved"))
+    unresolved = [n for n in threads.get("nodes") or [] if not n.get("isResolved")]
+    viewer = (found.get("viewer") or {}).get("login")
+    pr["unresolvedThreads"] = len(unresolved)
+    pr["answeredThreads"] = sum(1 for n in unresolved if answered(n, viewer))
     pr["moreThreads"] = bool((threads.get("pageInfo") or {}).get("hasNextPage"))
     reviews = (node.get("latestOpinionatedReviews") or {}).get("nodes") or []
     pr["botReviewers"] = sorted({(r.get("author") or {}).get("login") for r in reviews
                                  if (r.get("author") or {}).get("__typename") == "Bot"} - {None})
     pr["nameWithOwner"] = f"{owner}/{name}"
     return pr
+
+
+def answered(thread, viewer):
+    """True when the thread's last comment is an agent's reply from this account: its author has the next word."""
+    comments = (thread.get("last") or {}).get("nodes") or [{}]
+    author = (comments[-1].get("author") or {}).get("login")
+    return bool(viewer) and author == viewer and bool(AGENT_REPLY.match(comments[-1].get("body") or ""))
 
 
 def check_state(item):
@@ -192,6 +212,73 @@ def into_integration_branch(pr, data):
     return pr.get("baseRefName") != base_branch(data)
 
 
+def changes_requested(pr):
+    """The people whose latest review asks for changes. A bot's review is handled through its threads."""
+    bots = set(pr.get("botReviewers") or [])
+    return sorted({(r.get("author") or {}).get("login", "?") for r in pr.get("latestReviews") or []
+                   if (r.get("state") or "").upper() == "CHANGES_REQUESTED"
+                   and (r.get("author") or {}).get("login") not in bots})
+
+
+def log_command(item):
+    """How to read a failed check: its workflow run's log, or the page of a check GitHub Actions did not run."""
+    url = item.get("detailsUrl") or item.get("targetUrl") or ""
+    run = RUN_URL.search(url)
+    return f"gh run view {run.group(1)} --log-failed" if run else url or "its run id is in `gh pr checks`"
+
+
+def next_step(pr, data, verdict, reasons, receipt_ok, checks_expected=False, policy_problem=None):
+    """The one action of this pass, in the order that unblocks the most: people first, then checks, then the branch.
+    Pure, like evaluate(), whose verdict and reasons it takes."""
+    number, base, integration = pr.get("number"), pr.get("baseRefName"), into_integration_branch(pr, data)
+    auto = (data.get("pr") or {}).get("auto_merge") or {}
+    if verdict == READY:
+        return f"merge it: merge_gate.py merge {number}"
+    if (pr.get("state") or "").upper() != "OPEN":
+        return f"nothing to do, the pull request is {(pr.get('state') or 'unknown').lower()}"
+    if pr.get("isDraft"):
+        return "leave it: a draft belongs to its author, or to implement-spec"
+    pushes = "" if not pr.get("isCrossRepository") else " (from a fork: do not push, report what its author must do)"
+    checks = latest_checks(pr.get("statusCheckRollup") or [])
+    states = {check_state(c) for c in checks}
+    failed = next((c for c in checks if check_state(c) == "failed"), None)
+    changes, merge_state = changes_requested(pr), (pr.get("mergeStateStatus") or "UNKNOWN").upper()
+    replied = pr.get("answeredThreads", 0)
+    open_threads = pr.get("unresolvedThreads", 0) - replied
+    if open_threads or pr.get("moreThreads"):
+        return f"answer {open_threads or 'the remaining'} review thread(s) as references/review-comments.md says{pushes}"
+    if changes:
+        who = ", ".join(changes)
+        return (f"answer the review of {who} as references/review-comments.md says{pushes}; when every point has its reply, "
+                f"report that {who} must approve or dismiss it")
+    if failed:
+        return f"fix the failed check {check_name(failed)!r}{pushes}: {log_command(failed)}"
+    if (pr.get("mergeable") or "").upper() == "CONFLICTING" or merge_state == "DIRTY":
+        return f"report the conflict with {base}: a person resolves it"
+    if integration and not receipt_ok:
+        return f"run verify on {(pr.get('headRefOid') or '')[:12]} in a worktree; the next pass merges"
+    if merge_state == "BEHIND":
+        how = f"rebase the branch onto {base}" if auto.get("method") == "rebase" else f"merge {base} into the branch"
+        return f"{how}, run verify and push{pushes}"
+    if policy_problem:
+        return f"report what a person decides: {policy_problem}"
+    if "pending" in states:
+        return "nothing this pass, checks are running"
+    if not checks and not integration and checks_expected:
+        return ("nothing this pass, the checks are not reported yet; if the commit was pushed a while ago, report that no "
+                "workflow ran on it (branch or path filters) and that a person merges")
+    if not checks and not receipt_ok:
+        return "run verify on the head commit: nothing else checks it"
+    if replied:
+        return f"report that {replied} review thread(s) wait for their author to resolve them"
+    if verdict == NOT_CANDIDATE and reasons and reasons[-1] == "otherwise ready":
+        return ("report that it is ready for a person to merge"
+                + (f", or that `/pothos:tend {number} merge` lets the gate merge it" if auto.get("label") else ""))
+    if merge_state == "BLOCKED":
+        return "report that GitHub's branch rules want a review or a check that has not reported"
+    return "nothing this pass, GitHub is still computing whether it can merge"
+
+
 def evaluate(pr, data, receipt_ok, checks_expected=False, policy_problem=None):
     """The verdict and the facts behind it. Pure: everything it needs comes in as arguments.
     checks_expected: the repository has workflows that run on this pull request, so no checks means not yet.
@@ -205,11 +292,9 @@ def evaluate(pr, data, receipt_ok, checks_expected=False, policy_problem=None):
     states = [(check_name(c), check_state(c)) for c in checks]
     failed = [n for n, s in states if s == "failed"]
     pending = [n for n, s in states if s == "pending"]
-    bots = set(pr.get("botReviewers") or [])
-    changes = sorted({(r.get("author") or {}).get("login", "?") for r in pr.get("latestReviews") or []
-                      if (r.get("state") or "").upper() == "CHANGES_REQUESTED"
-                      and (r.get("author") or {}).get("login") not in bots})
+    changes = changes_requested(pr)
     threads = pr.get("unresolvedThreads", 0)
+    replied = pr.get("answeredThreads", 0)
     more_threads = pr.get("moreThreads", False)
     mergeable = (pr.get("mergeable") or "UNKNOWN").upper()
     merge_state = (pr.get("mergeStateStatus") or "UNKNOWN").upper()
@@ -226,7 +311,8 @@ def evaluate(pr, data, receipt_ok, checks_expected=False, policy_problem=None):
         facts.append(f"checks: {passed} passed, {len(pending)} running, {len(failed)} failed"
                      + (f" ({', '.join(failed)})" if failed else "") + (f"; {receipt}" if integration else ""))
     facts.append("reviews: " + (f"changes requested by {', '.join(changes)}" if changes else "none asking for changes"))
-    facts.append(f"threads: {threads} unresolved" + (" of the first 100; there are more" if more_threads else ""))
+    facts.append(f"threads: {threads} unresolved" + (f", {replied} of them waiting for their author" if replied else "")
+                 + (" of the first 100; there are more" if more_threads else ""))
     facts.append(f"mergeable: {mergeable.lower()}, merge state: {merge_state.lower()}")
 
     not_candidate = []
@@ -427,6 +513,8 @@ def main(argv):
         receipt_ok = needs_receipt and receipt_passed(root, data, pr.get("headRefOid") or "")
         verdict, facts, reasons = evaluate(pr, data, receipt_ok, expected, problem)
         report(verdict, facts, reasons)
+        if command == "status":
+            print("next: " + next_step(pr, data, verdict, reasons, receipt_ok, expected, problem))
         if command == "status" or verdict != READY:
             return verdict
         gh(["pr", "merge", str(pr["number"]), f"--{method}", "--match-head-commit", pr["headRefOid"]], root)
