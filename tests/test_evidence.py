@@ -231,6 +231,26 @@ class EvidenceTest(unittest.TestCase):
         self.assertIn("copy ca, en", result.stdout)
         self.assertNotIn("common", result.stdout)
 
+    def test_capture_reads_the_images_from_what_a_package_manager_prints(self):
+        self.write_file("capture.py", "import os\nos.makedirs('shots', exist_ok=True)\nopen('shots/home-es.png', 'w').close()\n"
+                                      "print('\\n> app@1.0.0 capture\\n> python capture.py home\\n')\nprint('shots/home-es.png')\n")
+        self.mobile_contract()
+        result = self.run_script("capture", "home")
+        self.assertEqual((result.returncode, os.path.basename(result.stdout.strip())), (0, "after-home-es.png"), result.stderr)
+        self.write_file("capture.py", "print('shots/missing.png')\n")
+        result = self.run_script("capture", "home")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("does not exist", result.stderr)
+
+    def test_capture_passes_each_screen_as_one_argument(self):
+        self.write_file("capture.py", self.CAPTURE_STUB.replace("        open(p", "        os.makedirs(os.path.dirname(p), exist_ok=True)\n        open(p"))
+        self.write_file("version.txt", "new\n")
+        self.mobile_contract()
+        result = self.run_script("capture", "(tabs)/index", "(auth)/index", "Order details")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([os.path.basename(p) for p in result.stdout.splitlines()],
+                         ["after-(tabs)-index-es.png", "after-(auth)-index-es.png", "after-Order details-es.png"])
+
     def test_capture_without_a_capture_command_exits_3(self):
         self.mobile_contract(capture=False)
         result = self.run_script("capture", "home")

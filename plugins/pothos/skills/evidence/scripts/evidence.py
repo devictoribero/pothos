@@ -263,18 +263,22 @@ def capture(root, args):
 
 def run_capture(cwd, command, names, lang, shots, out, prefix):
     """Runs `<command> <names> --out <shots> [--lang <codes>]` from cwd and moves every image it prints into out
-    under the prefix. Returns (paths, None) or ([], why it failed)."""
-    full = f"{command} {' '.join(names)} --out {shlex_quote(shots)} " + " ".join(lang)
+    under the prefix. Other lines are ignored: npm and pnpm print the script they run before its output.
+    Returns (paths, None) or ([], why it failed)."""
+    full = f"{command} {' '.join(map(shlex_quote, names))} --out {shlex_quote(shots)} " + " ".join(lang)
     result = subprocess.run(full, shell=True, cwd=cwd, capture_output=True, text=True)
     sys.stderr.write(result.stderr)
     if result.returncode:
         return [], f"the capture command exited {result.returncode}: {full}"
-    produced = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    printed = [line.strip() for line in result.stdout.splitlines()]
+    produced = [os.path.join(cwd, line) for line in printed if re.search(r"\.(png|jpe?g|webp|gif|avif|svg)$", line, re.I)]
     kept = []
     for path in produced:
         if not os.path.isfile(path):
             return [], f"the capture command printed a path that does not exist: {path}"
-        target = os.path.join(out, prefix + os.path.basename(path))
+        inside = os.path.relpath(os.path.realpath(path), os.path.realpath(shots))  # (tabs)/index and (auth)/index stay apart
+        name = os.path.basename(path) if inside.startswith("..") else inside.replace(os.sep, "-")
+        target = os.path.join(out, prefix + name)
         if os.path.realpath(path) != os.path.realpath(target):
             shutil.move(path, target)
         kept.append(target)
