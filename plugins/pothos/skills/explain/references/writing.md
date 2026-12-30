@@ -4,7 +4,7 @@ The reader knows the domain but did not watch you work. They will skim first and
 
 ## Structure
 
-1. **Header.** The meta line (repository, date, commit), the title, and a lede that answers the question in two or three sentences.
+1. **Header.** The meta line, which the template already has (when you update a page, put today's date and commit), the title, and a lede that answers the question in two or three sentences.
 2. **Sections in the order the reader needs them.** For a flow: what triggers it, the steps, where it can fail. For an architecture: the parts, how they talk, where the boundaries are. For a concept: what it is, why it exists, an example from this codebase, how it differs from what it is often confused with.
 3. **One diagram per claim.** Put it right after the paragraph it supports. The caption says what the picture shows, in one or two sentences.
 4. **Sources at the bottom.** Files with paths, the commit, docs and tickets.
