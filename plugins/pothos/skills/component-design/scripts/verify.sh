@@ -42,7 +42,8 @@ OVERLAY="${2:-}"
 if [[ -n "$OVERLAY" ]]; then
   [[ -d "$OVERLAY/src" ]] || { echo "Overlay $OVERLAY has no src/: put the files to verify under src/ as they sit in the project." >&2; exit 1; }
 fi
-rsync -a --exclude node_modules --exclude .git --exclude build --exclude dist --exclude .next "$PROJECT"/ "$SCRATCH"/
+# tar, not rsync, which cloud containers lack. COPYFILE_DISABLE keeps macOS from adding ._ files to the copy.
+COPYFILE_DISABLE=1 tar -cf - -C "$PROJECT" --exclude node_modules --exclude .git --exclude build --exclude dist --exclude .next . | tar -xf - -C "$SCRATCH"
 mkdir -p "$SCRATCH/node_modules"
 for p in "$PROJECT"/node_modules/* "$PROJECT"/node_modules/.bin; do [[ -e "$p" ]] && ln -s "$p" "$SCRATCH/node_modules/"; done
 TESTS=()

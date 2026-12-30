@@ -520,6 +520,15 @@ class VerifyShTest(unittest.TestCase):
         self.assertEqual(self.calls(), ["tsc --noEmit", "vitest run src/features/x/B test.test.tsx"])
         self.assertEqual(tree(self.project), before)
 
+    def test_the_copy_leaves_out_dependencies_and_build_output_at_any_depth(self):
+        for folder in ("node_modules", ".git", "build", "dist", ".next"):
+            write(self.project, f"packages/ui/{folder}/left-out.txt", "x\n")
+        write(self.project, "packages/ui/kept.txt", "x\n")
+        write(self.project, "node_modules/.bin/tsc", "#!/bin/sh\nfind packages -type f >> \"$VERIFY_LOG\"\n", 0o755)
+        out = self.verify(self.project)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.calls(), ["packages/ui/kept.txt", "vitest run"])
+
     def test_an_overlay_without_test_files_runs_every_test(self):
         overlay = os.path.join(self.tmp.name, "overlay")
         write(overlay, "src/features/x/B.tsx", "export const b = 1;\n")
