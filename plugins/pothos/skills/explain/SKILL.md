@@ -1,6 +1,6 @@
 ---
 name: explain
-description: Explain a flow, an architecture, a codebase area, a plan or a concept as a local HTML page with diagrams that stays available to later sessions. Use when the user asks to explain, visualize, map, diagram, critique the architecture of, or help them understand something ("explícame", "ayúdame a entender", "cómo funciona", "critica el diseño de", "how does X work", "show me the architecture", "make me a visual of the plan"). Also use it to find an earlier explanation before writing a new one.
+description: Explains a flow, an architecture, a codebase area, a plan or a concept as a local HTML page with diagrams that later sessions can reuse. Use when asked to explain, visualize, map, diagram or critique one ("explícame", "ayúdame a entender", "cómo funciona", "critica el diseño de", "how does X work", "show me the architecture"), and to find an earlier explanation.
 argument-hint: "[topic]"
 ---
 

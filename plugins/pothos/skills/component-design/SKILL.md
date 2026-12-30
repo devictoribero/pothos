@@ -1,6 +1,6 @@
 ---
 name: component-design
-description: Designs, builds, reviews and audits UI components (React, React Native or any component technology) as composable puzzle pieces: dependencies that point one way, business-agnostic primitives in product language, clean platform-standard APIs with consistent names, closed states, accessibility designed in, and contracts with one test per line so components stay easy to test, extend and maintain. Ships scripts that check dependency direction, names, contract-to-test coverage, and run type-check and tests in a scratch copy. Use it when designing, implementing, reviewing or auditing a component, a design-system primitive or a feature module.
+description: Designs, builds, reviews and audits UI components (React, React Native or any component technology) with one-way dependencies, reusable primitives, consistent APIs, accessibility and one test per contract line. Use when designing, implementing, reviewing or auditing a component, a design-system primitive or a feature module.
 ---
 
 # Component Design

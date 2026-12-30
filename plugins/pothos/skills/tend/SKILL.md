@@ -1,6 +1,6 @@
 ---
 name: tend
-description: Babysits a ready pull request, one pass per run. It answers review comments, fixes failing checks and updates a branch that fell behind. When everything is green and a person authorized the pull request (the contract's auto-merge label, added by them or for them when they asked to merge it), it merges through a script that checks the head commit and deletes the remote branch. Use when asked to "babysit", "watch", "look after" or "tend" a pull request, to "handle the review comments", to "get this PR green" or to "merge it when it's green", and from `/loop /pothos:tend <number>` to keep watching.
+description: Babysits a ready pull request, one pass per run. It answers review comments, fixes failing checks, updates a branch that fell behind, and merges once everything is green and a person authorized it. Use when asked to "babysit", "watch", "look after" or "tend" a pull request, "handle the review comments", "get this PR green" or "merge it when it's green", and from `/loop /pothos:tend <number>`.
 argument-hint: "[pull request number] [merge]"
 ---
 

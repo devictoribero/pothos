@@ -3,8 +3,9 @@
 
 Checks:
 - SKILL.md has frontmatter with a name that matches its directory and a description.
-- The description fits in 1024 characters and SKILL.md stays under 300 lines (a pinned third-party
-  copy keeps the length its author gave it, since it is never edited here).
+- The description fits in 1024 characters, 420 for Pothos's own skills since every session loads all of them, and
+  SKILL.md stays under 300 lines (a pinned third-party copy keeps the length its author gave it, since it is never
+  edited here).
 - Files referenced as references/... or scripts/... from SKILL.md exist.
 - hooks/hooks.json parses, and every script a hook command names under ${CLAUDE_PLUGIN_ROOT} exists.
 - No file under the plugin matches scripts/forbidden-terms.txt.
@@ -20,6 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLUGIN = os.path.join(ROOT, "plugins", "pothos")
 MAX_SKILL_LINES = 300
 MAX_DESCRIPTION = 1024
+MAX_OWN_DESCRIPTION = 420
 TEXT_EXTENSIONS = (".md", ".json", ".py", ".sh", ".yaml", ".yml", ".txt")
 
 
@@ -62,10 +64,12 @@ def check_skills():
         if fields.get("name") != name:
             errors.append(f"skills/{name}/SKILL.md: name '{fields.get('name')}' does not match directory")
         description = fields.get("description", "")
+        longest = MAX_DESCRIPTION if skill_dir in vendored else MAX_OWN_DESCRIPTION
         if not description:
             errors.append(f"skills/{name}/SKILL.md: missing description")
-        elif len(description) > MAX_DESCRIPTION:
-            errors.append(f"skills/{name}/SKILL.md: description is {len(description)} chars, max {MAX_DESCRIPTION}")
+        elif len(description) > longest:
+            errors.append(f"skills/{name}/SKILL.md: description is {len(description)} chars, max {longest}: say what it does "
+                          "and when to use it, the rest belongs in the body")
         lines = text.count("\n") + 1
         if lines > MAX_SKILL_LINES and skill_dir not in vendored:
             errors.append(f"skills/{name}/SKILL.md: {lines} lines, max {MAX_SKILL_LINES}; move detail to references/")

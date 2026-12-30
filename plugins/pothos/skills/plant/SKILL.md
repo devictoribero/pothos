@@ -1,6 +1,6 @@
 ---
 name: plant
-description: Connect a repository to Pothos by writing its agent contract, which tells the other skills how the repo is verified, run, documented and shipped. The contract is private by default, outside the repository, so the repo and its team see no change; it goes into the repository only when asked. Use it the first time Pothos works in a repo, when the session context says the repository has no contract and the task needs one, when asked to onboard, connect or set up a repository for Pothos, or with "audit" to check an existing contract for drift.
+description: Connects a repository to Pothos by writing its contract, which tells the other skills how the repository is verified, run, documented and shipped. Use the first time Pothos works in a repository, when the session context says it has no contract and the task needs one, when asked to onboard, connect or set up a repository, or with "audit" to check a contract for drift.
 argument-hint: "[audit]"
 ---
 
